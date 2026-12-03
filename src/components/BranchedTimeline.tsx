@@ -760,8 +760,9 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                                 type="text"
                                 autoFocus
                                 onFocus={(e) => {
+                                  const el = e.currentTarget;
                                   window.setTimeout(() => {
-                                    e.currentTarget.scrollIntoView({
+                                    el?.scrollIntoView({
                                       behavior: 'smooth',
                                       block: 'center',
                                     });

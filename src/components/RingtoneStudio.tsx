@@ -428,9 +428,9 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
           )}
 
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span
-                className="text-[10px] font-extrabold uppercase tracking-wider"
+                className="text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap"
                 style={{ color: activeCustom ? '#4ade80' : 'var(--accent)' }}
               >
                 {activeCustom
@@ -444,8 +444,8 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
                     : 'Default Chime'}
               </span>
               {activeCustom && (
-                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-black/25">
-                  {formatSecToMmSs(activeCustom.startSec)} – {formatSecToMmSs(activeCustom.endSec)}
+                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-black/25 whitespace-nowrap shrink-0">
+                  {formatSecToMmSs(activeCustom.startSec)}–{formatSecToMmSs(activeCustom.endSec)}
                 </span>
               )}
             </div>
