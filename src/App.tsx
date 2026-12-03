@@ -1,0 +1,1301 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  ArrowRight,
+  BarChart3,
+  CalendarClock,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  CopyPlus,
+  ExternalLink,
+  Flame,
+  GitBranch,
+  Keyboard,
+  LayoutList,
+  Moon,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import type {
+  CategoryId,
+  FocusSession,
+  HabitItem,
+  Lang,
+  ScheduleSnapshot,
+  TabId,
+  TaskItem,
+  ThemeMode,
+  TimelineViewMode,
+  ToastAction,
+} from './types';
+import { CATEGORY_META, getStrings } from './i18n';
+import { DAY_TEMPLATES } from './data/seedData';
+import { useScheduleStore } from './hooks/useScheduleStore';
+import {
+  addDays,
+  formatFullDate,
+  formatMonthShort,
+  formatTimeDisplay,
+  getTodayKey,
+  parseDateKey,
+  playGentleChime,
+  uid,
+} from './utils/dateUtils';
+import { parseQuickTaskInput } from './utils/quickParser';
+import {
+  downloadIcsForDate,
+  downloadJsonBackup,
+  formatDayMarkdown,
+} from './utils/exportUtils';
+import { AnimatedNumber, KURATO_EASE, KURATO_SPRING } from './components/MotionPrimitives';
+import { BranchedTimeline } from './components/BranchedTimeline';
+import { DateScrubberBar } from './components/DateScrubberBar';
+import { UpNextView } from './components/UpNextView';
+import { PrioritiesHabitsView } from './components/PrioritiesHabitsView';
+import { InsightsView } from './components/InsightsView';
+import {
+  CommandPalette,
+  FocusDock,
+  TaskModal,
+  UndoToast,
+} from './components/Overlays';
+
+const THEME_KEY = 'giahuy_todolist_theme';
+const LANG_KEY = 'giahuy_todolist_lang';
+
+const WORKSPACE_LINKS = [
+  { name: 'Gia Huy Portfolio', url: 'https://giahuydevtrai.online/', tag: 'Hub' },
+  { name: 'GHSub Studio', url: 'https://ghsubstudio.giahuydevtrai.online/', tag: '#06' },
+  { name: 'AuraWall', url: 'https://aurawallpaper.giahuydevtrai.online/', tag: '#05' },
+  { name: 'HealthyCalculator', url: 'https://healthycalculator.giahuydevtrai.online/', tag: '#02' },
+  { name: 'Codex Presence', url: 'https://codexpresence.giahuydevtrai.online/', tag: '#01' },
+];
+
+export default function App() {
+  const store = useScheduleStore();
+
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  });
+
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = localStorage.getItem(LANG_KEY);
+    return saved === 'en' ? 'en' : 'vi';
+  });
+
+  const [activeTab, setActiveTab] = useState<TabId>('timeline');
+  const [hoveredNav, setHoveredNav] = useState<TabId | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayKey);
+  const [viewMode, setViewMode] = useState<TimelineViewMode>('timeline');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'done'>('all');
+
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
+
+  const [toast, setToast] = useState<ToastAction | null>(null);
+  const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
+  const [liveClock, setLiveClock] = useState(() => {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+
+  const t = getStrings(lang);
+  const todayKey = getTodayKey();
+
+  // Sync theme attribute to <html>
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0e18' : '#f2f5fb');
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    localStorage.setItem(LANG_KEY, lang);
+  }, [lang]);
+
+  // Live clock tick
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const d = new Date();
+      setLiveClock(
+        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+      );
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Toast helper with auto-dismiss
+  const showToast = useCallback(
+    (message: string, options?: { canUndo?: boolean; tone?: ToastAction['tone'] }) => {
+      const id = uid('toast');
+      setToast({
+        id,
+        message,
+        tone: options?.tone,
+        undoLabel: t.toasts.undo,
+        onUndo: options?.canUndo
+          ? () => {
+              if (store.undo()) {
+                setToast({
+                  id: uid('toast'),
+                  message: t.toasts.undone,
+                });
+              }
+            }
+          : undefined,
+      });
+    },
+    [store, t.toasts.undo, t.toasts.undone]
+  );
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 5200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Pomodoro Focus Session Timer Loop + Document Title Countdown
+  useEffect(() => {
+    if (!focusSession || !focusSession.running) {
+      document.title = 'ToDoList · Gia Huy Daily Timeline';
+      return;
+    }
+
+    const mins = Math.floor(focusSession.remainingSeconds / 60);
+    const secs = focusSession.remainingSeconds % 60;
+    document.title = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} · ${focusSession.taskTitle}`;
+
+    const id = window.setInterval(() => {
+      setFocusSession((prev) => {
+        if (!prev || !prev.running) return prev;
+        if (prev.remainingSeconds <= 1) {
+          playGentleChime();
+          return { ...prev, remainingSeconds: 0, running: false };
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+
+    return () => window.clearInterval(id);
+  }, [focusSession]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isTyping) {
+        e.preventDefault();
+        if (store.undo()) {
+          showToast(t.toasts.undone);
+        }
+        return;
+      }
+
+      if (e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+        return;
+      }
+
+      if (isTyping || paletteOpen || taskModalOpen) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setSelectedDate((d) => addDays(d, -1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setSelectedDate((d) => addDays(d, 1));
+      } else if (e.key.toLowerCase() === 't') {
+        setSelectedDate(getTodayKey());
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setEditingTask(null);
+        setTaskModalOpen(true);
+      } else if (e.key === '?') {
+        setShortcutsOpen((v) => !v);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paletteOpen, taskModalOpen, store, showToast, t.toasts.undone]);
+
+  // Tasks for selected date (unfiltered & filtered)
+  const dayTasksAll = useMemo(
+    () => store.snapshot.tasks.filter((item) => item.date === selectedDate),
+    [store.snapshot.tasks, selectedDate]
+  );
+
+  const dayTasksFiltered = useMemo(() => {
+    return dayTasksAll.filter((item) => {
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+      if (statusFilter === 'pending' && item.done) return false;
+      if (statusFilter === 'done' && !item.done) return false;
+      return true;
+    });
+  }, [dayTasksAll, categoryFilter, statusFilter]);
+
+  // Count unfinished past tasks for QOL Carry-Over button
+  const overduePastCount = useMemo(
+    () => store.snapshot.tasks.filter((item) => !item.done && item.date < todayKey).length,
+    [store.snapshot.tasks, todayKey]
+  );
+
+  // Day KPI metrics
+  const dayMetrics = useMemo(() => {
+    const total = dayTasksAll.length;
+    const done = dayTasksAll.filter((x) => x.done).length;
+    const progress = total > 0 ? Math.round((done / total) * 100) : 0;
+    const totalHours = dayTasksAll.reduce((acc, x) => acc + x.durationMin, 0) / 60;
+    const highCount = dayTasksAll.filter(
+      (x) => !x.done && (x.priority === 'high' || x.priority === 'critical')
+    ).length;
+
+    // Calculate consecutive days with >= 1 completed task ending today or yesterday
+    let streak = 0;
+    for (let i = 0; i < 60; i++) {
+      const k = addDays(todayKey, -i);
+      const completed = store.snapshot.tasks.some((x) => x.date === k && x.done);
+      if (completed) {
+        streak += 1;
+      } else if (i > 0) {
+        break;
+      }
+    }
+    return { total, done, progress, totalHours, highCount, streak };
+  }, [dayTasksAll, store.snapshot.tasks, todayKey]);
+
+  const relativeDayBadge = useMemo(() => {
+    if (selectedDate === todayKey) return t.today;
+    if (selectedDate === addDays(todayKey, 1)) return t.tomorrow;
+    if (selectedDate === addDays(todayKey, -1)) return t.yesterday;
+    return null;
+  }, [selectedDate, todayKey, t.today, t.tomorrow, t.yesterday]);
+
+  // Handlers
+  const handleToggleTaskDone = useCallback(
+    (task: TaskItem) => {
+      store.toggleTaskDone(task.id);
+      showToast(
+        `${task.done ? t.toasts.taskReopened : t.toasts.taskCompleted} ${task.title}`,
+        { canUndo: true }
+      );
+    },
+    [store, showToast, t.toasts.taskCompleted, t.toasts.taskReopened]
+  );
+
+  const handleDeleteTask = useCallback(
+    (task: TaskItem) => {
+      store.deleteTask(task.id);
+      showToast(`${t.toasts.taskDeleted} ${task.title}`, { canUndo: true });
+    },
+    [store, showToast, t.toasts.taskDeleted]
+  );
+
+  const handleStartFocus = useCallback((task: TaskItem) => {
+    const secs = Math.max(5, Math.min(90, task.durationMin || 25)) * 60;
+    setFocusSession({
+      taskId: task.id,
+      taskTitle: task.title,
+      totalSeconds: secs,
+      remainingSeconds: secs,
+      running: true,
+    });
+  }, []);
+
+  const handleApplyTemplate = useCallback(
+    (templateId: string) => {
+      const tpl = DAY_TEMPLATES.find((x) => x.id === templateId);
+      if (!tpl) return;
+      store.applyTemplate(templateId, selectedDate);
+      setTemplateMenuOpen(false);
+      showToast(`${t.toasts.templateApplied} ${lang === 'vi' ? tpl.nameVi : tpl.nameEn}`, {
+        canUndo: true,
+      });
+    },
+    [store, selectedDate, lang, showToast, t.toasts.templateApplied]
+  );
+
+  const handleExportIcs = useCallback(() => {
+    downloadIcsForDate(selectedDate, dayTasksAll);
+    showToast(t.toasts.exportedIcs);
+  }, [selectedDate, dayTasksAll, showToast, t.toasts.exportedIcs]);
+
+  const handleCopyMarkdown = useCallback(async () => {
+    const md = formatDayMarkdown(selectedDate, dayTasksAll, lang);
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast(t.toasts.copiedMd);
+    } catch {
+      showToast(t.toasts.copiedMd);
+    }
+  }, [selectedDate, dayTasksAll, lang, showToast, t.toasts.copiedMd]);
+
+  const handleImportJson = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as { data?: ScheduleSnapshot } | ScheduleSnapshot;
+        const incoming = 'data' in parsed && parsed.data ? parsed.data : (parsed as ScheduleSnapshot);
+        if (!Array.isArray(incoming.tasks)) throw new Error('Invalid');
+        store.importSnapshot(incoming);
+        showToast(t.toasts.importedJson, { canUndo: true });
+      } catch {
+        showToast(t.toasts.invalidJson, { tone: 'warning' });
+      }
+    },
+    [store, showToast, t.toasts.importedJson, t.toasts.invalidJson]
+  );
+
+  const navItems: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'timeline', label: t.tabs.timeline, icon: GitBranch },
+    { id: 'upnext', label: t.tabs.upnext, icon: CalendarClock },
+    { id: 'priorities', label: t.tabs.priorities, icon: ShieldCheck },
+    { id: 'insights', label: t.tabs.insights, icon: BarChart3 },
+  ];
+
+  const parsedSelected = parseDateKey(selectedDate);
+
+  return (
+    <div className="app-shell">
+      {/* ==================== STICKY FLOATING GLASS CHROME (giahuydevtrai DNA) ==================== */}
+      <header className="app-container chrome">
+        <div className="chrome-top">
+          {/* Left: Brand & Workspace Switcher */}
+          <div className="chrome-identity">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('timeline');
+                setSelectedDate(getTodayKey());
+              }}
+              className="brand"
+            >
+              <span className="brand-mark">
+                <GitBranch className="w-[18px] h-[18px]" strokeWidth={2.4} />
+              </span>
+              <span>
+                ToDo<i>List</i>
+              </span>
+            </button>
+
+            <div className="workspace-divider">
+              <button
+                type="button"
+                onClick={() => setWorkspaceOpen((v) => !v)}
+                className="btn btn-quiet !min-h-[34px] !px-2.5 !rounded-xl"
+              >
+                <span
+                  className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-mono font-extrabold"
+                  style={{ background: '#a9c8ff', color: '#0d1930' }}
+                >
+                  GH
+                </span>
+                <span className="workspace-label text-xs font-bold">Workspace</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+              </button>
+
+              <AnimatePresence>
+                {workspaceOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                    transition={{ duration: 0.16, ease: KURATO_EASE }}
+                    onMouseLeave={() => setWorkspaceOpen(false)}
+                    className="absolute top-[calc(100%+10px)] left-0 z-50 w-56 p-2 rounded-2xl border shadow-2xl space-y-0.5"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--line-strong)',
+                      boxShadow: 'var(--shadow-lg)',
+                    }}
+                  >
+                    <div
+                      className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider"
+                      style={{ color: 'var(--muted)' }}
+                    >
+                      giahuydevtrai.online
+                    </div>
+                    {WORKSPACE_LINKS.map((link) => (
+                      <a
+                        key={link.name}
+                        href={link.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-bold hover:bg-[var(--subtle)] transition-colors"
+                      >
+                        <span>{link.name}</span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px]" style={{ color: 'var(--muted)' }}>
+                          {link.tag}
+                          <ExternalLink className="w-3 h-3" />
+                        </span>
+                      </a>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+
+          {/* Center: Command Search Trigger */}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="chrome-search-btn btn btn-subtle"
+            aria-label={t.searchPlaceholder}
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--muted)' }} />
+            <span
+              className="chrome-search-text flex-1 text-left text-xs font-semibold truncate"
+              style={{ color: 'var(--muted)' }}
+            >
+              {t.searchPlaceholder}
+            </span>
+            <kbd className="chrome-search-kbd kbd-cap">Ctrl K</kbd>
+          </button>
+
+          {/* Right: Quick Add, Language, Theme, Shortcuts */}
+          <div className="chrome-tools">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTask(null);
+                setTaskModalOpen(true);
+              }}
+              className="btn btn-primary !px-2.5 sm:!px-3.5 !min-w-[36px]"
+              aria-label={t.quickAdd}
+            >
+              <Plus className="w-4 h-4 shrink-0" strokeWidth={2.6} />
+              <span className="hidden sm:inline">{t.quickAdd}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLang((l) => (l === 'vi' ? 'en' : 'vi'))}
+              className="btn btn-secondary !px-2.5 !min-w-[40px] font-mono !text-xs"
+              title="Switch language VI / EN"
+            >
+              {lang.toUpperCase()}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="btn btn-secondary btn-icon"
+              aria-label="Toggle dark and light theme"
+              title={t.shortcuts.toggleTheme}
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={theme}
+                  initial={{ rotate: -45, opacity: 0, scale: 0.7 }}
+                  animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                  exit={{ rotate: 45, opacity: 0, scale: 0.7 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </motion.span>
+              </AnimatePresence>
+            </button>
+
+            <div className="relative hidden md:block">
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen((v) => !v)}
+                className="btn btn-quiet btn-icon"
+                title={t.shortcuts.title}
+                aria-label={t.shortcuts.title}
+              >
+                <Keyboard className="w-4 h-4" />
+              </button>
+              <AnimatePresence>
+                {shortcutsOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.95 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                    transition={{ duration: 0.18, ease: KURATO_EASE }}
+                    onMouseLeave={() => setShortcutsOpen(false)}
+                    className="absolute right-0 top-[calc(100%+10px)] z-50 w-72 p-3.5 rounded-2xl border shadow-2xl space-y-2"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--line-strong)',
+                      boxShadow: 'var(--shadow-lg)',
+                    }}
+                  >
+                    <div className="text-xs font-extrabold">{t.shortcuts.title}</div>
+                    {[
+                      { k: 'Ctrl K', d: t.shortcuts.palette },
+                      { k: 'N', d: t.shortcuts.quickAdd },
+                      { k: '← / →', d: t.shortcuts.prevNextDay },
+                      { k: 'T', d: t.shortcuts.jumpToday },
+                      { k: 'Ctrl Z', d: t.shortcuts.undo },
+                      { k: 'Alt T', d: t.shortcuts.toggleTheme },
+                    ].map((s) => (
+                      <div key={s.k} className="flex items-center justify-between gap-2 text-xs">
+                        <span style={{ color: 'var(--muted)' }}>{s.d}</span>
+                        <kbd className="kbd-cap">{s.k}</kbd>
+                      </div>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Chrome Bar: KURATO Staggered Sliding Nav Pills + Live Status */}
+        <div className="chrome-bottom">
+          <nav
+            className="main-nav"
+            aria-label="Primary navigation"
+            onMouseLeave={() => setHoveredNav(null)}
+          >
+            {navItems.map((item, idx) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const hovered = hoveredNav === item.id && !active;
+              return (
+                <motion.button
+                  key={item.id}
+                  type="button"
+                  data-active={active}
+                  initial={{ opacity: 0, y: -6, filter: 'blur(4px)' }}
+                  animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                  transition={{
+                    duration: 0.36,
+                    delay: idx * 0.055,
+                    ease: KURATO_EASE,
+                  }}
+                  onClick={() => setActiveTab(item.id)}
+                  onMouseEnter={() => setHoveredNav(item.id)}
+                  className="nav-pill-btn"
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="nav-active-pill"
+                      transition={KURATO_SPRING}
+                      className="selected-pill"
+                    />
+                  )}
+                  {hovered && (
+                    <motion.span
+                      layoutId="nav-hover-pill"
+                      transition={KURATO_SPRING}
+                      className="ghost-pill"
+                    />
+                  )}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </motion.button>
+              );
+            })}
+          </nav>
+
+          {/* Live Status Pill */}
+          <div className="chrome-live-clock flex items-center gap-2 text-xs font-bold shrink-0" style={{ color: 'var(--muted)' }}>
+            <span className="live-dot" />
+            <span className="font-mono">{liveClock}</span>
+            <span className="chrome-status-full">
+              · {dayMetrics.done}/{dayMetrics.total} {t.metrics.tasks}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {/* ==================== MAIN CONTENT STAGE ==================== */}
+      <main className="app-container flex-1 py-6 md:py-7">
+        <AnimatePresence mode="wait">
+          {activeTab === 'timeline' && (
+            <motion.div
+              key="tab-timeline"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.28, ease: KURATO_EASE }}
+              className="space-y-5"
+            >
+              {/* Signature giahuydevtrai Editorial Heading + QOL Action Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="live-dot" />
+                    <span
+                      className="text-[10px] font-extrabold uppercase tracking-[0.14em]"
+                      style={{ color: 'var(--muted)' }}
+                    >
+                      {t.appEyebrow}
+                    </span>
+                  </div>
+                  <h1 className="text-3xl sm:text-4xl md:text-[2.95rem] font-extrabold tracking-[-0.055em] leading-[1.06]">
+                    {t.heroPrefix}{' '}
+                    <em className="hero-em">
+                      <span className="float-text">{t.heroEm}</span>
+                    </em>
+                  </h1>
+                  <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--muted)' }}>
+                    {t.heroSubtitle}
+                  </p>
+                </div>
+
+                {/* QOL Quick Actions */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {overduePastCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const moved = store.carryOverUnfinishedToToday();
+                        if (moved > 0) {
+                          setSelectedDate(todayKey);
+                          showToast(`${t.toasts.rolledOver} (${moved})`, { canUndo: true });
+                        }
+                      }}
+                      className="btn btn-secondary !text-xs !rounded-full"
+                      style={{ borderColor: 'rgba(251, 191, 36, 0.36)', color: 'var(--amber)' }}
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      {t.timeline.carryOver} ({overduePastCount})
+                    </button>
+                  )}
+
+                  {dayTasksAll.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const count = store.copyDayToTomorrow(selectedDate);
+                        if (count > 0) {
+                          showToast(`${t.toasts.copiedTomorrow} (${count})`, { canUndo: true });
+                        }
+                      }}
+                      className="btn btn-secondary !text-xs !rounded-full"
+                    >
+                      <CopyPlus className="w-3.5 h-3.5" />
+                      {t.timeline.copyToTomorrow}
+                    </button>
+                  )}
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateMenuOpen((v) => !v)}
+                      className="btn btn-secondary !text-xs !rounded-full"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                      {t.timeline.applyTemplate}
+                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+
+                    <AnimatePresence>
+                      {templateMenuOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                          transition={{ duration: 0.18, ease: KURATO_EASE }}
+                          onMouseLeave={() => setTemplateMenuOpen(false)}
+                          className="absolute right-0 top-[calc(100%+8px)] z-40 w-72 p-2 rounded-2xl border shadow-2xl space-y-1"
+                          style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--line-strong)',
+                            boxShadow: 'var(--shadow-lg)',
+                          }}
+                        >
+                          {DAY_TEMPLATES.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              onClick={() => handleApplyTemplate(tpl.id)}
+                              className="w-full text-left p-2.5 rounded-xl hover:bg-[var(--subtle)] transition-colors"
+                            >
+                              <div className="text-xs font-extrabold">
+                                {lang === 'vi' ? tpl.nameVi : tpl.nameEn}
+                              </div>
+                              <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                                {tpl.tasks.length} {t.metrics.tasks} ·{' '}
+                                {lang === 'vi' ? tpl.descriptionVi : tpl.descriptionEn}
+                              </div>
+                            </button>
+                          ))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              </div>
+
+              {/* KURATO Top Identity & Rolling KPI Bar (just like Noor Esfahani + Vitals strip!) */}
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4, delay: 0.06, ease: KURATO_EASE }}
+                className="bento p-4 md:p-5 grid grid-cols-1 xl:grid-cols-12 gap-4 items-center"
+              >
+                {/* Left Day Identity Block */}
+                <div className="xl:col-span-4 flex items-center gap-3.5 min-w-0">
+                  <div
+                    className="w-14 h-14 rounded-2xl flex flex-col items-center justify-center shrink-0 border"
+                    style={{
+                      background:
+                        'linear-gradient(145deg, rgba(184, 211, 255, 0.22), rgba(116, 152, 244, 0.08))',
+                      borderColor: 'rgba(169, 200, 255, 0.34)',
+                    }}
+                  >
+                    <span
+                      className="text-[10px] font-extrabold uppercase leading-none"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      {formatMonthShort(parsedSelected.getMonth(), lang)}
+                    </span>
+                    <span className="text-2xl font-mono font-extrabold leading-tight">
+                      {String(parsedSelected.getDate()).padStart(2, '0')}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-base font-extrabold tracking-tight truncate">
+                        {formatFullDate(selectedDate, lang)}
+                      </h2>
+                      {relativeDayBadge && (
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10px] font-extrabold"
+                          style={{ background: 'var(--accent-tint)', color: 'var(--accent)' }}
+                        >
+                          {relativeDayBadge}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={store.snapshot.dayNotes[selectedDate] ?? ''}
+                      onChange={(e) => store.setDayNote(selectedDate, e.target.value)}
+                      placeholder={
+                        lang === 'vi'
+                          ? 'Ghi chú mục tiêu chính của ngày này...'
+                          : 'Set a daily intention note...'
+                      }
+                      className="w-full bg-transparent text-xs font-medium outline-none mt-1 placeholder:opacity-60"
+                      style={{ color: 'var(--muted)' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Right Rolling KPI Metrics (KURATO odometer numbers!) */}
+                <div className="xl:col-span-8 grid grid-cols-2 sm:grid-cols-5 gap-3 xl:border-l xl:pl-5" style={{ borderColor: 'var(--line)' }}>
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+                      {t.metrics.progress}
+                    </div>
+                    <div className="text-xl font-extrabold tracking-tight flex items-baseline gap-1">
+                      <AnimatedNumber value={dayMetrics.progress} suffix="%" />
+                    </div>
+                    <div className="h-1.5 w-full rounded-full overflow-hidden mt-1" style={{ background: 'var(--subtle)' }}>
+                      <motion.div
+                        className="h-full rounded-full"
+                        animate={{ width: `${dayMetrics.progress}%` }}
+                        transition={{ duration: 0.55, ease: KURATO_EASE }}
+                        style={{
+                          background:
+                            dayMetrics.progress === 100
+                              ? 'var(--emerald)'
+                              : 'linear-gradient(90deg, var(--accent-deep), var(--accent))',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+                      {t.metrics.completed}
+                    </div>
+                    <div className="text-xl font-extrabold tracking-tight flex items-baseline gap-1">
+                      <AnimatedNumber value={dayMetrics.done} />
+                      <span className="text-xs font-bold" style={{ color: 'var(--muted)' }}>
+                        / {dayMetrics.total}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-bold" style={{ color: 'var(--emerald)' }}>
+                      <CheckCircle2 className="w-3 h-3 inline mr-1" />
+                      {t.metrics.tasks}
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+                      {t.metrics.focusTime}
+                    </div>
+                    <div className="text-xl font-extrabold tracking-tight">
+                      <AnimatedNumber
+                        value={dayMetrics.totalHours}
+                        decimals={1}
+                        suffix={lang === 'vi' ? 'g' : 'h'}
+                      />
+                    </div>
+                    <div className="text-[10px] font-bold" style={{ color: 'var(--accent)' }}>
+                      <Clock className="w-3 h-3 inline mr-1" />
+                      {Math.round(dayMetrics.totalHours * 60)} {t.metrics.mins}
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+                      {t.metrics.highPriority}
+                    </div>
+                    <div className="text-xl font-extrabold tracking-tight">
+                      <AnimatedNumber value={dayMetrics.highCount} />
+                    </div>
+                    <div
+                      className="text-[10px] font-bold"
+                      style={{ color: dayMetrics.highCount > 0 ? 'var(--amber)' : 'var(--emerald)' }}
+                    >
+                      {dayMetrics.highCount > 0
+                        ? lang === 'vi'
+                          ? 'cần ưu tiên'
+                          : 'needs focus'
+                        : lang === 'vi'
+                          ? 'đã gọn gàng'
+                          : 'all clear'}
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5 col-span-2 sm:col-span-1">
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
+                      {t.metrics.streak}
+                    </div>
+                    <div className="text-xl font-extrabold tracking-tight flex items-baseline gap-1">
+                      <AnimatedNumber value={dayMetrics.streak} />
+                      <span className="text-xs font-bold" style={{ color: 'var(--muted)' }}>
+                        {t.metrics.days}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-bold" style={{ color: 'var(--amber)' }}>
+                      <Flame className="w-3 h-3 inline mr-1" />
+                      {lang === 'vi' ? 'giữ nhịp tốt' : 'on target'}
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+
+              {/* KURATO Filter Pills Row + Sliding Timeline / List Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {/* Status Pills */}
+                  {(
+                    [
+                      { id: 'all', label: t.filters.all },
+                      { id: 'pending', label: t.filters.pending },
+                      { id: 'done', label: t.filters.done },
+                    ] as const
+                  ).map((st) => {
+                    const active = statusFilter === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setStatusFilter(st.id)}
+                        className="relative isolate px-3 py-1.5 rounded-full text-xs font-bold border transition-colors"
+                        style={{
+                          borderColor: active ? 'transparent' : 'var(--line)',
+                          color: active ? 'var(--pill-active-ink)' : 'var(--muted)',
+                          background: active ? 'transparent' : 'var(--surface)',
+                        }}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="status-filter-pill"
+                            transition={KURATO_SPRING}
+                            className="absolute inset-0 -z-10 rounded-full"
+                            style={{ background: 'var(--pill-active-bg)' }}
+                          />
+                        )}
+                        {st.label}
+                      </button>
+                    );
+                  })}
+
+                  <span className="h-4 w-px mx-1" style={{ background: 'var(--line)' }} />
+
+                  {/* Category Filter Chips (KURATO Office visits / Medications / Labs pills) */}
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    className="px-3 py-1.5 rounded-full text-xs font-bold border transition-all"
+                    style={{
+                      background:
+                        categoryFilter === 'all' ? 'var(--accent-tint)' : 'var(--surface)',
+                      borderColor:
+                        categoryFilter === 'all' ? 'rgba(169,200,255,0.4)' : 'var(--line)',
+                      color: categoryFilter === 'all' ? 'var(--accent)' : 'var(--muted)',
+                    }}
+                  >
+                    {t.filters.all}
+                  </button>
+
+                  {(Object.keys(CATEGORY_META) as CategoryId[]).map((cid) => {
+                    const meta = CATEGORY_META[cid];
+                    const active = categoryFilter === cid;
+                    return (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => setCategoryFilter((prev) => (prev === cid ? 'all' : cid))}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-all"
+                        style={{
+                          background: active ? meta.bg : 'var(--surface)',
+                          borderColor: active ? meta.dot : 'var(--line)',
+                          color: active ? meta.color : 'var(--muted)',
+                        }}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ background: meta.dot }} />
+                        {lang === 'vi' ? meta.labelVi : meta.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* KURATO Top-Right Sliding View Switcher: Timeline | List */}
+                <div
+                  className="inline-flex items-center p-1 rounded-full border"
+                  style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                >
+                  {(
+                    [
+                      { id: 'timeline', label: t.views.timeline, icon: GitBranch },
+                      { id: 'list', label: t.views.list, icon: LayoutList },
+                    ] as const
+                  ).map((vm) => {
+                    const Icon = vm.icon;
+                    const active = viewMode === vm.id;
+                    return (
+                      <button
+                        key={vm.id}
+                        type="button"
+                        onClick={() => setViewMode(vm.id)}
+                        className="relative isolate inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors"
+                        style={{ color: active ? 'var(--pill-active-ink)' : 'var(--muted)' }}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="timeline-view-switch"
+                            transition={KURATO_SPRING}
+                            className="absolute inset-0 -z-10 rounded-full"
+                            style={{ background: 'var(--pill-active-bg)' }}
+                          />
+                        )}
+                        <Icon className="w-3.5 h-3.5" />
+                        {vm.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* MAIN BRANCHED DAILY TIMELINE CANVAS */}
+              <BranchedTimeline
+                selectedDate={selectedDate}
+                tasks={dayTasksFiltered}
+                customSlots={store.snapshot.customSlotsByDate[selectedDate] ?? []}
+                viewMode={viewMode}
+                lang={lang}
+                activeFocusTaskId={focusSession?.taskId}
+                onAddTask={(payload) => {
+                  const created = store.addTask(payload);
+                  showToast(
+                    `${t.toasts.taskAdded} ${formatTimeDisplay(created.time, lang)}: ${created.title}`,
+                    { canUndo: true }
+                  );
+                }}
+                onToggleDone={handleToggleTaskDone}
+                onDeleteTask={handleDeleteTask}
+                onMoveTaskToSlot={(taskId, targetTime) => {
+                  store.moveTaskToSlot(taskId, targetTime);
+                  showToast(`${t.toasts.taskMoved} ${formatTimeDisplay(targetTime, lang)}`, {
+                    canUndo: true,
+                  });
+                }}
+                onAddSubtask={(taskId, title) => store.addSubtask(taskId, title)}
+                onToggleSubtask={(taskId, subId) => store.toggleSubtask(taskId, subId)}
+                onDeleteSubtask={(taskId, subId) => store.deleteSubtask(taskId, subId)}
+                onAddEmptySlot={(time) => {
+                  const norm = store.addEmptySlot(selectedDate, time);
+                  showToast(`${t.toasts.slotAdded} ${formatTimeDisplay(norm, lang)}`, {
+                    canUndo: true,
+                  });
+                }}
+                onRenameSlotTime={(oldTime, newTime) => {
+                  const norm = store.renameSlotTime(selectedDate, oldTime, newTime);
+                  showToast(`${t.toasts.taskMoved} ${formatTimeDisplay(norm, lang)}`, {
+                    canUndo: true,
+                  });
+                }}
+                onRemoveEmptySlot={(time) => store.removeEmptySlot(selectedDate, time)}
+                onStartFocus={handleStartFocus}
+                onEditTask={(task) => {
+                  setEditingTask(task);
+                  setTaskModalOpen(true);
+                }}
+                onOpenTemplateMenu={() => setTemplateMenuOpen(true)}
+              />
+
+              {/* BOTTOM DRAGGABLE DAY / MONTH / YEAR SCRUBBER BAR */}
+              <DateScrubberBar
+                selectedDate={selectedDate}
+                tasks={store.snapshot.tasks}
+                lang={lang}
+                onSelectDate={setSelectedDate}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'upnext' && (
+            <UpNextView
+              key="tab-upnext"
+              selectedDate={selectedDate}
+              tasks={store.snapshot.tasks}
+              lang={lang}
+              onBookSlot={(payload) => {
+                const created = store.addTask({
+                  date: payload.date,
+                  time: payload.time,
+                  title: payload.title,
+                  category: payload.category,
+                  priority: 'medium',
+                  durationMin: 45,
+                });
+                showToast(
+                  `${t.toasts.taskAdded} ${payload.date} · ${formatTimeDisplay(created.time, lang)}`,
+                  { canUndo: true }
+                );
+              }}
+              onToggleSubtask={(taskId, subId) => store.toggleSubtask(taskId, subId)}
+              onToggleTaskDone={handleToggleTaskDone}
+              onStartFocus={handleStartFocus}
+              onJumpToTimeline={(dateKey) => {
+                setSelectedDate(dateKey);
+                setActiveTab('timeline');
+              }}
+            />
+          )}
+
+          {activeTab === 'priorities' && (
+            <PrioritiesHabitsView
+              key="tab-priorities"
+              selectedDate={selectedDate}
+              tasks={store.snapshot.tasks}
+              habits={store.snapshot.habits}
+              lang={lang}
+              onToggleTaskDone={handleToggleTaskDone}
+              onDeleteTask={handleDeleteTask}
+              onAddSubtask={(taskId, title) => store.addSubtask(taskId, title)}
+              onToggleHabit={(habit: HabitItem, dKey: string) => {
+                store.toggleHabitForDate(habit.id, dKey);
+                showToast(`${t.toasts.habitVerified} ${habit.title}`, { canUndo: true });
+              }}
+              onAddHabit={(h) => {
+                store.addHabit(h);
+                showToast(`${t.priorities.addHabit}: ${h.title}`, { canUndo: true });
+              }}
+              onDeleteHabit={(h) => {
+                store.deleteHabit(h.id);
+                showToast(`${t.toasts.taskDeleted} ${h.title}`, { canUndo: true });
+              }}
+              onOpenNewTask={() => {
+                setEditingTask(null);
+                setTaskModalOpen(true);
+              }}
+            />
+          )}
+
+          {activeTab === 'insights' && (
+            <InsightsView
+              key="tab-insights"
+              selectedDate={selectedDate}
+              snapshot={store.snapshot}
+              lang={lang}
+              onApplyTemplate={handleApplyTemplate}
+              onExportIcs={handleExportIcs}
+              onExportJson={() => {
+                downloadJsonBackup(store.snapshot);
+                showToast(t.toasts.exportedJson);
+              }}
+              onImportJson={handleImportJson}
+              onCopyMarkdown={handleCopyMarkdown}
+              onResetDemo={() => {
+                store.resetDemo();
+                showToast(t.insights.resetDemo, { canUndo: true });
+              }}
+              onClearDay={() => {
+                store.clearDay(selectedDate);
+                showToast(`${t.insights.clearDay} (${selectedDate})`, { canUndo: true });
+              }}
+              onSelectDateAndJump={(dateKey) => {
+                setSelectedDate(dateKey);
+                setActiveTab('timeline');
+              }}
+            />
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* ==================== FOOTER (giahuydevtrai style) ==================== */}
+      <footer
+        className="app-container border-t py-5 mt-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+        style={{ borderColor: 'var(--line)', color: 'var(--muted)' }}
+      >
+        <div className="flex items-center gap-2 font-semibold">
+          <span className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+            todolist.giahuydevtrai.online
+          </span>
+          <span>·</span>
+          <span>Nguyễn Gia Huy</span>
+        </div>
+        <div className="flex items-center gap-4 font-semibold">
+          <a
+            href="https://giahuydevtrai.online/"
+            target="_blank"
+            rel="noreferrer"
+            className="hover:underline underline-offset-4"
+          >
+            Portfolio
+          </a>
+          <a
+            href="https://github.com/25020616/ToDoList"
+            target="_blank"
+            rel="noreferrer"
+            className="hover:underline underline-offset-4"
+          >
+            GitHub
+          </a>
+        </div>
+      </footer>
+
+      {/* ==================== QOL FLOATING OVERLAYS ==================== */}
+      <FocusDock
+        session={focusSession}
+        lang={lang}
+        onToggleRun={() =>
+          setFocusSession((prev) => (prev ? { ...prev, running: !prev.running } : null))
+        }
+        onAddFiveMin={() =>
+          setFocusSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  totalSeconds: prev.totalSeconds + 300,
+                  remainingSeconds: prev.remainingSeconds + 300,
+                }
+              : null
+          )
+        }
+        onReset={() =>
+          setFocusSession((prev) =>
+            prev ? { ...prev, remainingSeconds: prev.totalSeconds, running: false } : null
+          )
+        }
+        onCompleteTask={() => {
+          if (!focusSession) return;
+          const target = store.snapshot.tasks.find((x) => x.id === focusSession.taskId);
+          if (target && !target.done) {
+            handleToggleTaskDone(target);
+          }
+          setFocusSession(null);
+        }}
+        onClose={() => setFocusSession(null)}
+      />
+
+      <TaskModal
+        open={taskModalOpen}
+        editingTask={editingTask}
+        defaultDate={selectedDate}
+        lang={lang}
+        onClose={() => {
+          setTaskModalOpen(false);
+          setEditingTask(null);
+        }}
+        onSave={(payload) => {
+          if (payload.id) {
+            store.updateTask(payload.id, {
+              date: payload.date,
+              time: payload.time,
+              title: payload.title,
+              notes: payload.notes,
+              category: payload.category,
+              priority: payload.priority,
+              durationMin: payload.durationMin,
+              recurringDaily: payload.recurringDaily,
+            });
+            showToast(`${t.timeline.save}: ${payload.title}`, { canUndo: true });
+          } else {
+            const created = store.addTask(payload);
+            setSelectedDate(created.date);
+            showToast(
+              `${t.toasts.taskAdded} ${formatTimeDisplay(created.time, lang)}: ${created.title}`,
+              { canUndo: true }
+            );
+          }
+        }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        tasks={store.snapshot.tasks}
+        lang={lang}
+        onClose={() => setPaletteOpen(false)}
+        onSelectTaskDate={(dKey) => {
+          setSelectedDate(dKey);
+          setActiveTab('timeline');
+        }}
+        onQuickCreate={(rawText) => {
+          const parsed = parseQuickTaskInput(rawText);
+          const created = store.addTask({
+            date: selectedDate,
+            time: parsed.time ?? '11:45',
+            title: parsed.title || rawText.trim(),
+            category: parsed.category ?? 'deepwork',
+            priority: parsed.priority ?? 'medium',
+            durationMin: parsed.durationMin ?? 45,
+            recurringDaily: parsed.recurringDaily,
+          });
+          setActiveTab('timeline');
+          showToast(
+            `${t.toasts.taskAdded} ${formatTimeDisplay(created.time, lang)}: ${created.title}`,
+            { canUndo: true }
+          );
+        }}
+        onJumpToday={() => {
+          setSelectedDate(getTodayKey());
+          setActiveTab('timeline');
+        }}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onExportIcs={handleExportIcs}
+        onApplyDefaultTemplate={() => handleApplyTemplate('tpl-uni-dev')}
+      />
+
+      <UndoToast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}
