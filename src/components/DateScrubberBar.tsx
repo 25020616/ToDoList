@@ -14,6 +14,7 @@ import {
   toDateKey,
 } from '../utils/dateUtils';
 import { KURATO_EASE, KURATO_SPRING } from './MotionPrimitives';
+import { hapticSelection } from '../utils/haptics';
 
 interface DateScrubberBarProps {
   selectedDate: string;
@@ -89,11 +90,17 @@ export const DateScrubberBar: React.FC<DateScrubberBarProps> = ({
     const idx = Math.floor(ratio * days.length);
     const nextDate = days[Math.min(days.length - 1, Math.max(0, idx))];
     if (nextDate && nextDate !== selectedDate) {
+      hapticSelection();
       onSelectDate(nextDate);
     }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // On mobile touch inside a horizontally scrollable track, let native swipe scroll smoothly
+    // while tapping any day button below selects immediately with haptic feedback.
+    if (e.pointerType === 'touch' && window.innerWidth < 768) {
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
     selectByPointerX(e.clientX);
@@ -301,7 +308,7 @@ export const DateScrubberBar: React.FC<DateScrubberBarProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onWheel={handleWheel}
-          className="relative w-full min-w-[820px] md:min-w-0 h-12 rounded-full select-none touch-none cursor-grab active:cursor-grabbing flex items-center"
+          className="relative w-full min-w-[820px] md:min-w-0 h-12 rounded-full select-none md:touch-none cursor-grab active:cursor-grabbing flex items-center"
           style={{
             background: 'color-mix(in srgb, var(--subtle) 72%, transparent)',
             border: '1px solid var(--line)',
@@ -370,9 +377,16 @@ export const DateScrubberBar: React.FC<DateScrubberBarProps> = ({
               const showWeekday = days.length <= 31 && (isSelected || dayNum % 2 === 1 || isTodayCell);
 
               return (
-                <div
+                <button
+                  type="button"
                   key={dateKey}
-                  className="relative flex flex-col items-center justify-center leading-none"
+                  onClick={() => {
+                    if (dateKey !== selectedDate) {
+                      hapticSelection();
+                      onSelectDate(dateKey);
+                    }
+                  }}
+                  className="relative flex flex-col items-center justify-center leading-none h-full w-full"
                 >
                   <span
                     className="text-[8px] font-bold uppercase tracking-tighter mb-0.5 hidden sm:block transition-colors"
@@ -426,7 +440,7 @@ export const DateScrubberBar: React.FC<DateScrubberBarProps> = ({
                       />
                     ) : null}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>

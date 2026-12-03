@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  BellOff,
+  BellRing,
   Check,
   Clock,
   GripVertical,
@@ -28,6 +30,7 @@ interface TaskBranchCardProps {
   onDeleteSubtask: (taskId: string, subtaskId: string) => void;
   onStartFocus: (task: TaskItem) => void;
   onEditTask: (task: TaskItem) => void;
+  onToggleAlarm?: (task: TaskItem) => void;
   onDragStartTask?: (taskId: string) => void;
   onDragEndTask?: () => void;
 }
@@ -44,6 +47,7 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
   onDeleteSubtask,
   onStartFocus,
   onEditTask,
+  onToggleAlarm,
   onDragStartTask,
   onDragEndTask,
 }) => {
@@ -118,6 +122,32 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
             <Clock className="w-3 h-3" />
             {formatDuration(task.durationMin, lang)}
           </span>
+          {onToggleAlarm && !task.done && (
+            <button
+              type="button"
+              onClick={() => onToggleAlarm(task)}
+              className="inline-flex items-center justify-center w-5 h-5 rounded-full transition-colors"
+              style={{
+                background: task.alarmEnabled !== false ? 'var(--accent-tint)' : 'var(--subtle)',
+                color: task.alarmEnabled !== false ? 'var(--accent)' : 'var(--quiet)',
+              }}
+              title={
+                task.alarmEnabled !== false
+                  ? lang === 'vi'
+                    ? 'Báo thức: Đang bật (nhấn để tắt)'
+                    : 'Alarm: On (tap to mute)'
+                  : lang === 'vi'
+                    ? 'Báo thức: Đang tắt (nhấn để bật)'
+                    : 'Alarm: Muted (tap to enable)'
+              }
+            >
+              {task.alarmEnabled !== false ? (
+                <BellRing className="w-3 h-3" />
+              ) : (
+                <BellOff className="w-3 h-3" />
+              )}
+            </button>
+          )}
           {task.recurringDaily && (
             <span
               className="inline-flex items-center justify-center w-5 h-5 rounded-full"

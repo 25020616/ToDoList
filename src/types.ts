@@ -25,6 +25,19 @@ export interface TaskItem {
   subtasks: Subtask[];
   recurringDaily?: boolean;
   pinned?: boolean;
+  alarmEnabled?: boolean;
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  alarmMode: 'chime' | 'burst';
+  leadMinutes: 0 | 5 | 10 | 15;
+  soundEnabled: boolean;
+}
+
+export interface RingingAlarm {
+  task: TaskItem;
+  triggeredAt: number;
 }
 
 export interface HabitItem {

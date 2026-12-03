@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import type { Lang, ScheduleSnapshot, TaskItem } from '../types';
 import { formatFullDate, timeToMinutes } from './dateUtils';
 
@@ -11,12 +14,49 @@ function escapeIcsText(input: string): string {
 
 function toIcsStamp(dateKey: string, minutesFromMidnight: number): string {
   const [y, m, d] = dateKey.split('-').map(Number);
-  const dt = new Date(y, m - 1, d, Math.floor(minutesFromMidnight / 60), minutesFromMidnight % 60, 0);
+  const dt = new Date(
+    y,
+    m - 1,
+    d,
+    Math.floor(minutesFromMidnight / 60),
+    minutesFromMidnight % 60,
+    0
+  );
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${dt.getFullYear()}${pad(dt.getMonth() + 1)}${pad(dt.getDate())}T${pad(dt.getHours())}${pad(dt.getMinutes())}00`;
 }
 
-export function downloadIcsForDate(dateKey: string, tasks: TaskItem[]) {
+async function saveOrShareTextFile(filename: string, content: string, mimeType: string) {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const written = await Filesystem.writeFile({
+        path: filename,
+        data: content,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8,
+      });
+      await Share.share({
+        title: filename,
+        url: written.uri,
+      });
+      return;
+    } catch {
+      // Fall back to web download
+    }
+  }
+
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function downloadIcsForDate(dateKey: string, tasks: TaskItem[]) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -44,37 +84,36 @@ export function downloadIcsForDate(dateKey: string, tasks: TaskItem[]) {
       lines.push(`DESCRIPTION:${escapeIcsText(descParts.join('\n\n'))}`);
     }
     lines.push(`STATUS:${task.done ? 'COMPLETED' : 'CONFIRMED'}`);
+    if (task.alarmEnabled !== false) {
+      lines.push('BEGIN:VALARM');
+      lines.push('ACTION:DISPLAY');
+      lines.push(`DESCRIPTION:${escapeIcsText(task.title)}`);
+      lines.push('TRIGGER:PT0M');
+      lines.push('END:VALARM');
+    }
     lines.push('END:VEVENT');
   }
 
   lines.push('END:VCALENDAR');
-  const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `todolist-${dateKey}.ics`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveOrShareTextFile(
+    `todolist-${dateKey}.ics`,
+    lines.join('\r\n'),
+    'text/calendar;charset=utf-8'
+  );
 }
 
-export function downloadJsonBackup(snapshot: ScheduleSnapshot) {
+export async function downloadJsonBackup(snapshot: ScheduleSnapshot) {
   const payload = {
     app: 'todolist.giahuydevtrai.online',
     version: 1,
     exportedAt: new Date().toISOString(),
     data: snapshot,
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `giahuy-todolist-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveOrShareTextFile(
+    `giahuy-todolist-backup-${new Date().toISOString().slice(0, 10)}.json`,
+    JSON.stringify(payload, null, 2),
+    'application/json'
+  );
 }
 
 export function formatDayMarkdown(dateKey: string, tasks: TaskItem[], lang: Lang): string {

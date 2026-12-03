@@ -1,8 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   ArrowRight,
   BarChart3,
+  Bell,
+  BellRing,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -17,6 +22,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sun,
 } from 'lucide-react';
@@ -25,6 +31,8 @@ import type {
   FocusSession,
   HabitItem,
   Lang,
+  NotificationSettings,
+  RingingAlarm,
   ScheduleSnapshot,
   TabId,
   TaskItem,
@@ -51,6 +59,20 @@ import {
   downloadJsonBackup,
   formatDayMarkdown,
 } from './utils/exportUtils';
+import {
+  checkNotificationPermission,
+  fireWebNotification,
+  isNativeApp,
+  loadNotifSettings,
+  registerNotificationActionTypes,
+  requestNotificationPermission,
+  saveNotifSettings,
+  scheduleSnoozeAlarm,
+  sendTestAlarmNotification,
+  syncTaskNotifications,
+  type PermissionState,
+} from './utils/notifications';
+import { hapticLight, hapticSuccess } from './utils/haptics';
 import { AnimatedNumber, KURATO_EASE, KURATO_SPRING } from './components/MotionPrimitives';
 import { BranchedTimeline } from './components/BranchedTimeline';
 import { DateScrubberBar } from './components/DateScrubberBar';
@@ -63,6 +85,11 @@ import {
   TaskModal,
   UndoToast,
 } from './components/Overlays';
+import {
+  AlarmRingingOverlay,
+  IPA_RELEASE_URL,
+  NotificationCenterModal,
+} from './components/AlarmNotificationUI';
 
 const THEME_KEY = 'giahuy_todolist_theme';
 const LANG_KEY = 'giahuy_todolist_lang';
@@ -104,6 +131,12 @@ export default function App() {
 
   const [toast, setToast] = useState<ToastAction | null>(null);
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(loadNotifSettings);
+  const [notifPermission, setNotifPermission] = useState<PermissionState>('prompt');
+  const [scheduledNotifCount, setScheduledNotifCount] = useState(0);
+  const [ringingAlarm, setRingingAlarm] = useState<RingingAlarm | null>(null);
+  const firedAlarmKeysRef = useRef<Set<string>>(new Set());
   const [liveClock, setLiveClock] = useState(() => {
     const d = new Date();
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -112,18 +145,115 @@ export default function App() {
   const t = getStrings(lang);
   const todayKey = getTodayKey();
 
-  // Sync theme attribute to <html>
+  // Sync theme attribute to <html> + native iOS StatusBar style
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0e18' : '#f2f5fb');
+    if (Capacitor.isNativePlatform()) {
+      StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light }).catch(() => {});
+    }
   }, [theme]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
     localStorage.setItem(LANG_KEY, lang);
+    registerNotificationActionTypes(lang);
   }, [lang]);
+
+  // Check notification permission on startup & auto-enable on native if already granted
+  useEffect(() => {
+    let active = true;
+    checkNotificationPermission().then((perm) => {
+      if (!active) return;
+      setNotifPermission(perm);
+      if (perm === 'granted' && isNativeApp()) {
+        setNotifSettings((prev) => {
+          if (prev.enabled) return prev;
+          const next = { ...prev, enabled: true };
+          saveNotifSettings(next);
+          return next;
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatically sync all upcoming task alarms with iOS UNUserNotificationCenter
+  useEffect(() => {
+    saveNotifSettings(notifSettings);
+    if (!isNativeApp()) return;
+    syncTaskNotifications(store.snapshot.tasks, notifSettings, lang).then(setScheduledNotifCount);
+  }, [store.snapshot.tasks, notifSettings, lang]);
+
+  // Listen for iPhone Lock Screen Notification Quick Actions (Complete / Snooze +5m / Tap)
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    const handlePromise = LocalNotifications.addListener(
+      'localNotificationActionPerformed',
+      (event) => {
+        const taskId = event.notification.extra?.taskId as string | undefined;
+        if (!taskId) return;
+        const target = store.snapshot.tasks.find((item) => item.id === taskId);
+        if (!target) return;
+
+        if (event.actionId === 'complete') {
+          if (!target.done) {
+            store.toggleTaskDone(target.id);
+            hapticSuccess();
+          }
+          setRingingAlarm(null);
+        } else if (event.actionId === 'snooze') {
+          scheduleSnoozeAlarm(target, 5, notifSettings.soundEnabled, lang);
+          setRingingAlarm(null);
+        } else {
+          setSelectedDate(target.date);
+          setActiveTab('timeline');
+          if (!target.done && event.notification.extra?.kind !== 'lead') {
+            setRingingAlarm({ task: target, triggeredAt: Date.now() });
+          }
+        }
+      }
+    );
+
+    return () => {
+      handlePromise.then((h) => h.remove()).catch(() => {});
+    };
+  }, [store, notifSettings.soundEnabled, lang]);
+
+  // Foreground exact-minute Alarm Trigger Loop (works on BOTH iPhone when open & Web!)
+  useEffect(() => {
+    if (!notifSettings.enabled) return;
+    const checkNow = () => {
+      const now = new Date();
+      const today = getTodayKey();
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+      for (const task of store.snapshot.tasks) {
+        if (task.done || task.alarmEnabled === false || task.date !== today) continue;
+        if (task.time === hhmm) {
+          const fireKey = `${task.id}@${today}_${hhmm}`;
+          if (!firedAlarmKeysRef.current.has(fireKey)) {
+            firedAlarmKeysRef.current.add(fireKey);
+            setRingingAlarm({ task, triggeredAt: Date.now() });
+            if (!isNativeApp()) {
+              fireWebNotification(
+                `⏰ ${formatTimeDisplay(task.time, lang)} · ${task.title}`,
+                task.notes || (lang === 'vi' ? 'Đến giờ thực hiện lịch trình!' : 'Time to start your scheduled task!')
+              );
+            }
+            break;
+          }
+        }
+      }
+    };
+
+    const id = window.setInterval(checkNow, 2500);
+    return () => window.clearInterval(id);
+  }, [notifSettings.enabled, store.snapshot.tasks, lang]);
 
   // Live clock tick
   useEffect(() => {
@@ -300,6 +430,8 @@ export default function App() {
   const handleToggleTaskDone = useCallback(
     (task: TaskItem) => {
       store.toggleTaskDone(task.id);
+      if (!task.done) hapticSuccess();
+      else hapticLight();
       showToast(
         `${task.done ? t.toasts.taskReopened : t.toasts.taskCompleted} ${task.title}`,
         { canUndo: true }
@@ -307,6 +439,50 @@ export default function App() {
     },
     [store, showToast, t.toasts.taskCompleted, t.toasts.taskReopened]
   );
+
+  const handleToggleTaskAlarm = useCallback(
+    (task: TaskItem) => {
+      const nextEnabled = task.alarmEnabled === false;
+      store.updateTask(task.id, { alarmEnabled: nextEnabled });
+      hapticLight();
+      showToast(
+        nextEnabled
+          ? lang === 'vi'
+            ? `Đã bật báo thức lúc ${formatTimeDisplay(task.time, lang)}`
+            : `Alarm enabled for ${task.time}`
+          : lang === 'vi'
+            ? `Đã tắt báo thức cho: ${task.title}`
+            : `Muted alarm for: ${task.title}`,
+        { canUndo: true }
+      );
+    },
+    [store, lang, showToast]
+  );
+
+  const handleRequestNotifications = useCallback(async () => {
+    const perm = await requestNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      const next = { ...notifSettings, enabled: true };
+      setNotifSettings(next);
+      saveNotifSettings(next);
+      hapticSuccess();
+      const count = await syncTaskNotifications(store.snapshot.tasks, next, lang);
+      setScheduledNotifCount(count);
+      showToast(
+        lang === 'vi'
+          ? 'Đã bật quyền thông báo & báo thức lịch trình!'
+          : 'Schedule notifications & alarms enabled!'
+      );
+    } else if (perm === 'denied') {
+      showToast(
+        lang === 'vi'
+          ? 'Quyền thông báo đang bị tắt trong Cài đặt.'
+          : 'Notifications are blocked in device Settings.',
+        { tone: 'warning' }
+      );
+    }
+  }, [notifSettings, store.snapshot.tasks, lang, showToast]);
 
   const handleDeleteTask = useCallback(
     (task: TaskItem) => {
@@ -491,6 +667,26 @@ export default function App() {
             >
               <Plus className="w-4 h-4 shrink-0" strokeWidth={2.6} />
               <span className="hidden sm:inline">{t.quickAdd}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotifModalOpen(true)}
+              className="btn btn-secondary btn-icon relative"
+              aria-label={lang === 'vi' ? 'Báo thức & Thông báo' : 'Alarms & Notifications'}
+              title={lang === 'vi' ? 'Báo thức & Thông báo iPhone' : 'Alarms & iPhone Notifications'}
+            >
+              {notifSettings.enabled && notifPermission === 'granted' ? (
+                <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <Bell className="w-4 h-4" />
+              )}
+              {notifSettings.enabled && notifPermission === 'granted' && (
+                <span
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full"
+                  style={{ background: 'var(--emerald)', boxShadow: '0 0 6px var(--emerald)' }}
+                />
+              )}
             </button>
 
             <button
@@ -1058,6 +1254,7 @@ export default function App() {
                   setEditingTask(task);
                   setTaskModalOpen(true);
                 }}
+                onToggleAlarm={handleToggleTaskAlarm}
                 onOpenTemplateMenu={() => setTemplateMenuOpen(true)}
               />
 
@@ -1174,6 +1371,18 @@ export default function App() {
           <span>Nguyễn Gia Huy</span>
         </div>
         <div className="flex items-center gap-4 font-semibold">
+          {!isNativeApp() && (
+            <a
+              href={IPA_RELEASE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 hover:underline underline-offset-4"
+              style={{ color: 'var(--accent)' }}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              iPhone (.IPA)
+            </a>
+          )}
           <a
             href="https://giahuydevtrai.online/"
             target="_blank"
@@ -1247,6 +1456,7 @@ export default function App() {
               priority: payload.priority,
               durationMin: payload.durationMin,
               recurringDaily: payload.recurringDaily,
+              alarmEnabled: payload.alarmEnabled,
             });
             showToast(`${t.timeline.save}: ${payload.title}`, { canUndo: true });
           } else {
@@ -1293,6 +1503,95 @@ export default function App() {
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onExportIcs={handleExportIcs}
         onApplyDefaultTemplate={() => handleApplyTemplate('tpl-uni-dev')}
+      />
+
+      <NotificationCenterModal
+        open={notifModalOpen}
+        lang={lang}
+        settings={notifSettings}
+        permission={notifPermission}
+        scheduledCount={scheduledNotifCount}
+        onClose={() => setNotifModalOpen(false)}
+        onRequestPermission={handleRequestNotifications}
+        onChangeSettings={(next) => {
+          setNotifSettings(next);
+          saveNotifSettings(next);
+          hapticLight();
+        }}
+        onTestNotification={async () => {
+          let perm = notifPermission;
+          if (perm !== 'granted') {
+            perm = await requestNotificationPermission();
+            setNotifPermission(perm);
+          }
+          if (perm !== 'granted') {
+            showToast(
+              lang === 'vi'
+                ? 'Hãy cấp quyền thông báo trước khi thử chuông.'
+                : 'Please allow notifications before testing.',
+              { tone: 'warning' }
+            );
+            return;
+          }
+          await sendTestAlarmNotification(notifSettings.soundEnabled, lang);
+          showToast(
+            isNativeApp()
+              ? lang === 'vi'
+                ? 'Đã hẹn thông báo thử sau 3.5 giây — bạn có thể khóa màn hình iPhone để kiểm tra!'
+                : 'Test iPhone alarm scheduled in 3.5s — lock your screen to preview!'
+              : lang === 'vi'
+                ? 'Đã gửi thông báo thử!'
+                : 'Test notification sent!'
+          );
+        }}
+        onPreviewAlarmOverlay={() => {
+          const sample =
+            dayTasksAll.find((x) => !x.done) ??
+            dayTasksAll[0] ?? {
+              id: 'preview-alarm',
+              date: selectedDate,
+              time: liveClock,
+              title:
+                lang === 'vi'
+                  ? 'Kiểm tra báo thức lịch trình ToDoList'
+                  : 'ToDoList Schedule Alarm Preview',
+              notes:
+                lang === 'vi'
+                  ? 'Khi đến mốc giờ thực tế, iPhone sẽ reo chuông báo thức và hiển thị thẻ này.'
+                  : 'At scheduled task time, iPhone rings the alarm and presents quick actions.',
+              category: 'deepwork',
+              priority: 'high',
+              durationMin: 45,
+              done: false,
+              subtasks: [],
+            };
+          setRingingAlarm({ task: sample, triggeredAt: Date.now() });
+        }}
+      />
+
+      <AlarmRingingOverlay
+        ringing={ringingAlarm}
+        soundEnabled={notifSettings.soundEnabled}
+        lang={lang}
+        onComplete={(task) => {
+          if (!task.done && task.id !== 'preview-alarm') {
+            handleToggleTaskDone(task);
+          } else {
+            hapticSuccess();
+          }
+          setRingingAlarm(null);
+        }}
+        onSnooze={(task, mins) => {
+          scheduleSnoozeAlarm(task, mins, notifSettings.soundEnabled, lang);
+          hapticLight();
+          setRingingAlarm(null);
+          showToast(
+            lang === 'vi'
+              ? `Đã báo lại sau ${mins} phút: ${task.title}`
+              : `Snoozed ${mins}m: ${task.title}`
+          );
+        }}
+        onDismiss={() => setRingingAlarm(null)}
       />
 
       <UndoToast toast={toast} onDismiss={() => setToast(null)} />

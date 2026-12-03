@@ -1,0 +1,119 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'ios/**'
+      - 'index.html'
+      - 'package.json'
+      - 'capacitor.config.ts'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Verify Xcode toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Build unsigned arm64 iOS Release (.app)
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package sideload-ready ToDoList-iOS.ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          rm -rf build-ipa
+          mkdir -p build-ipa/Payload
+          cp -R "$APP_PATH" build-ipa/Payload/App.app
+          # Ensure 12s alarm ringtone is present at both bundle root and public/
+          cp public/alarm_chime.wav build-ipa/Payload/App.app/alarm_chime.wav
+          rm -rf build-ipa/Payload/App.app/_CodeSignature
+          cd build-ipa
+          zip -r -q ../ToDoList-iOS.ipa Payload
+          cd ..
+          ls -lh ToDoList-iOS.ipa
+          shasum -a 256 ToDoList-iOS.ipa | tee ToDoList-iOS.ipa.sha256
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToDoList-iOS-IPA
+          path: |
+            ToDoList-iOS.ipa
+            ToDoList-iOS.ipa.sha256
+
+      - name: Publish GitHub Release with ToDoList-iOS.ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA=$(awk '{print $1}' ToDoList-iOS.ipa.sha256)
+          TAG="ios-v1.0.0"
+          NOTES=$(cat <<EOF
+          ## ToDoList for iPhone (.IPA) — Full 100% Features + Native Alarm Notifications
+
+          - **Live Web Version:** https://todolist.giahuydevtrai.online/
+          - **Direct IPA Download:** \`ToDoList-iOS.ipa\`
+          - **SHA-256:** \`$SHA\`
+          - **Minimum iOS:** iOS 16.0+ (arm64)
+
+          ### Native iPhone Capabilities Included
+          - 100% full features from the web app (Branched Daily Timeline, Draggable Date/Month/Year Scrubber, Up Next live countdown & 10-day slot booking, Priorities & Habits Kurato verify morph, Insights 14-day chart, Templates, Pomodoro dock, Dark/Light & VI/EN).
+          - **Native iOS Local Notifications & Alarm Chime:** Bundled 12-second harmonic alarm ringtone (\`alarm_chime.wav\`), Lock Screen interactive actions (**Hoàn thành** / **Báo lại +5 phút**), optional Alarm Repeat Burst (\`T\`, \`T+1m\`, \`T+2m\`), pre-reminders (\`5/10/15m\`), and full-screen in-app Alarm Ring overlay.
+          - **Native iOS Haptics & Share Sheet:** Tactile feedback on task actions & date scrubbing, plus native Share Sheet for exporting \`.ICS\` directly to Apple Calendar and JSON backups to iCloud Files.
+
+          ### How to Install on iPhone
+          Sideload \`ToDoList-iOS.ipa\` with **SideStore**, **AltStore**, **Sideloadly**, **TrollStore**, or **ESign** — no paid Apple Developer account required. After opening the app, tap the **Bell icon (🔔)** in the top bar and tap **Cấp quyền ngay** to enable iPhone alarm notifications.
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 --clobber
+            gh release edit "$TAG" --title "ToDoList for iPhone (v1.0.0 · IPA)" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 \
+              --title "ToDoList for iPhone (v1.0.0 · IPA)" \
+              --notes "$NOTES" \
+              --latest
+          fi

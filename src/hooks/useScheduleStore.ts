@@ -37,6 +37,7 @@ export interface AddTaskPayload {
   priority?: PriorityLevel;
   durationMin?: number;
   recurringDaily?: boolean;
+  alarmEnabled?: boolean;
   subtasks?: string[];
 }
 
@@ -80,6 +81,7 @@ export function useScheduleStore() {
         durationMin: payload.durationMin ?? 45,
         done: false,
         recurringDaily: payload.recurringDaily ?? false,
+        alarmEnabled: payload.alarmEnabled !== false,
         subtasks: (payload.subtasks ?? [])
           .filter((s) => s.trim())
           .map((s) => ({ id: uid('sub'), title: s.trim(), done: false })),

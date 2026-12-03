@@ -58,6 +58,7 @@ interface BranchedTimelineProps {
   onRemoveEmptySlot: (time: string) => void;
   onStartFocus: (task: TaskItem) => void;
   onEditTask: (task: TaskItem) => void;
+  onToggleAlarm: (task: TaskItem) => void;
   onOpenTemplateMenu: () => void;
 }
 
@@ -95,6 +96,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
   onRemoveEmptySlot,
   onStartFocus,
   onEditTask,
+  onToggleAlarm,
   onOpenTemplateMenu,
 }) => {
   const t = getStrings(lang);
@@ -290,6 +292,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                     onDeleteSubtask={onDeleteSubtask}
                     onStartFocus={onStartFocus}
                     onEditTask={onEditTask}
+                    onToggleAlarm={onToggleAlarm}
                   />
                 ))}
               </div>
@@ -704,6 +707,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                             onDeleteSubtask={onDeleteSubtask}
                             onStartFocus={onStartFocus}
                             onEditTask={onEditTask}
+                            onToggleAlarm={onToggleAlarm}
                             onDragStartTask={(id) => setDraggingTaskId(id)}
                             onDragEndTask={() => {
                               setDraggingTaskId(null);

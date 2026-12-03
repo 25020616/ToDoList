@@ -254,6 +254,7 @@ interface TaskModalProps {
     priority: PriorityLevel;
     durationMin: number;
     recurringDaily: boolean;
+    alarmEnabled: boolean;
   }) => void;
 }
 
@@ -274,6 +275,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [priority, setPriority] = useState<PriorityLevel>('medium');
   const [durationMin, setDurationMin] = useState(45);
   const [recurringDaily, setRecurringDaily] = useState(false);
+  const [alarmEnabled, setAlarmEnabled] = useState(true);
 
   useEffect(() => {
     if (!open) return;
@@ -286,6 +288,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setPriority(editingTask.priority);
       setDurationMin(editingTask.durationMin);
       setRecurringDaily(!!editingTask.recurringDaily);
+      setAlarmEnabled(editingTask.alarmEnabled !== false);
     } else {
       setRawTitle('');
       setDate(defaultDate);
@@ -295,6 +298,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       setPriority('medium');
       setDurationMin(45);
       setRecurringDaily(false);
+      setAlarmEnabled(true);
     }
   }, [open, editingTask, defaultDate]);
 
@@ -317,6 +321,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       priority: parsed?.priority ?? priority,
       durationMin: parsed?.durationMin ?? durationMin,
       recurringDaily: parsed?.recurringDaily ?? recurringDaily,
+      alarmEnabled,
     });
     onClose();
   };
@@ -555,17 +560,30 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   })}
                 </div>
 
-                <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={recurringDaily}
-                    onChange={(e) => setRecurringDaily(e.target.checked)}
-                    className="accent-[#7498f4]"
-                  />
-                  <span style={{ color: 'var(--muted)' }}>
-                    {lang === 'vi' ? 'Lặp mỗi ngày' : 'Daily recurring'}
-                  </span>
-                </label>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alarmEnabled}
+                      onChange={(e) => setAlarmEnabled(e.target.checked)}
+                      className="accent-[#7498f4]"
+                    />
+                    <span style={{ color: 'var(--accent)' }}>
+                      {lang === 'vi' ? 'Báo thức đến giờ' : 'Alarm alert'}
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={recurringDaily}
+                      onChange={(e) => setRecurringDaily(e.target.checked)}
+                      className="accent-[#7498f4]"
+                    />
+                    <span style={{ color: 'var(--muted)' }}>
+                      {lang === 'vi' ? 'Lặp mỗi ngày' : 'Daily recurring'}
+                    </span>
+                  </label>
+                </div>
               </div>
             </div>
 
