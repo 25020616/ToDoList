@@ -1342,6 +1342,16 @@ export default function App() {
                     canUndo: true,
                   });
                 }}
+                onUpdateDuration={(taskId, durationMin) => {
+                  store.updateTask(taskId, { durationMin });
+                  hapticLight();
+                  showToast(
+                    lang === 'vi'
+                      ? `Đã cập nhật thời lượng: ${durationMin} phút`
+                      : `Updated duration: ${durationMin} min`,
+                    { canUndo: true }
+                  );
+                }}
                 onAddSubtask={(taskId, title) => store.addSubtask(taskId, title)}
                 onToggleSubtask={(taskId, subId) => store.toggleSubtask(taskId, subId)}
                 onDeleteSubtask={(taskId, subId) => store.deleteSubtask(taskId, subId)}

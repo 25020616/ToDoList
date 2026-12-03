@@ -50,6 +50,7 @@ interface BranchedTimelineProps {
   onToggleDone: (task: TaskItem) => void;
   onDeleteTask: (task: TaskItem) => void;
   onMoveTaskToSlot: (taskId: string, time: string) => void;
+  onUpdateDuration: (taskId: string, durationMin: number) => void;
   onAddSubtask: (taskId: string, title: string) => void;
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
   onDeleteSubtask: (taskId: string, subtaskId: string) => void;
@@ -88,6 +89,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
   onToggleDone,
   onDeleteTask,
   onMoveTaskToSlot,
+  onUpdateDuration,
   onAddSubtask,
   onToggleSubtask,
   onDeleteSubtask,
@@ -107,6 +109,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
   const [branchCategory, setBranchCategory] = useState<CategoryId>('deepwork');
   const [branchPriority, setBranchPriority] = useState<PriorityLevel>('medium');
   const [branchDuration, setBranchDuration] = useState(45);
+  const [branchDurationInput, setBranchDurationInput] = useState('45');
 
   const [creatingSlot, setCreatingSlot] = useState(false);
   const [newSlotTime, setNewSlotTime] = useState('16:00');
@@ -155,6 +158,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
     setBranchCategory('deepwork');
     setBranchPriority('medium');
     setBranchDuration(45);
+    setBranchDurationInput('45');
   };
 
   const handleSubmitBranchAdd = (e: React.FormEvent, slotTime: string) => {
@@ -293,6 +297,8 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                     onStartFocus={onStartFocus}
                     onEditTask={onEditTask}
                     onToggleAlarm={onToggleAlarm}
+                    onQuickReschedule={onMoveTaskToSlot}
+                    onQuickDuration={onUpdateDuration}
                   />
                 ))}
               </div>
@@ -716,6 +722,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                             onEditTask={onEditTask}
                             onToggleAlarm={onToggleAlarm}
                             onQuickReschedule={onMoveTaskToSlot}
+                            onQuickDuration={onUpdateDuration}
                             onDragStartTask={(id) => setDraggingTaskId(id)}
                             onDragEndTask={() => {
                               setDraggingTaskId(null);
@@ -830,14 +837,17 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                                   )}
                                 </div>
 
-                                <div className="flex items-center gap-1 text-[11px] font-mono">
-                                  <Clock className="w-3 h-3" style={{ color: 'var(--muted)' }} />
+                                <div className="flex items-center gap-1 flex-wrap text-[11px] font-mono">
+                                  <Clock className="w-3 h-3 shrink-0" style={{ color: 'var(--muted)' }} />
                                   {[25, 45, 60, 90].map((m) => (
                                     <button
                                       key={m}
                                       type="button"
-                                      onClick={() => setBranchDuration(m)}
-                                      className="px-1.5 py-0.5 rounded-md font-bold"
+                                      onClick={() => {
+                                        setBranchDuration(m);
+                                        setBranchDurationInput(String(m));
+                                      }}
+                                      className="px-1.5 py-0.5 rounded-md font-bold transition-colors"
                                       style={{
                                         background:
                                           branchDuration === m
@@ -849,9 +859,49 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                                             : 'var(--muted)',
                                       }}
                                     >
-                                      {m}m
+                                      {m}{lang === 'vi' ? 'p' : 'm'}
                                     </button>
                                   ))}
+                                  <label
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg border"
+                                    style={{
+                                      background: ![25, 45, 60, 90].includes(branchDuration)
+                                        ? 'var(--accent-tint)'
+                                        : 'var(--subtle)',
+                                      borderColor: ![25, 45, 60, 90].includes(branchDuration)
+                                        ? 'var(--accent)'
+                                        : 'var(--line)',
+                                    }}
+                                    title={lang === 'vi' ? 'Nhập số phút tùy ý' : 'Custom minutes'}
+                                  >
+                                    <input
+                                      type="number"
+                                      inputMode="numeric"
+                                      min={1}
+                                      max={720}
+                                      value={branchDurationInput}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        setBranchDurationInput(raw);
+                                        const v = parseInt(raw, 10);
+                                        if (!Number.isNaN(v) && v >= 1) {
+                                          setBranchDuration(Math.min(720, v));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        const v = parseInt(branchDurationInput, 10);
+                                        const clamped = Number.isNaN(v) ? 45 : Math.max(1, Math.min(720, v));
+                                        setBranchDuration(clamped);
+                                        setBranchDurationInput(String(clamped));
+                                      }}
+                                      aria-label={lang === 'vi' ? 'Số phút tùy ý' : 'Custom duration minutes'}
+                                      className="w-11 bg-transparent text-center font-mono font-extrabold outline-none"
+                                      style={{ color: 'var(--ink)' }}
+                                    />
+                                    <span className="text-[10px] font-bold" style={{ color: 'var(--muted)' }}>
+                                      {lang === 'vi' ? 'phút' : 'min'}
+                                    </span>
+                                  </label>
                                 </div>
                               </div>
 

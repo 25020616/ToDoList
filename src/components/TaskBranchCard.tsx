@@ -32,6 +32,7 @@ interface TaskBranchCardProps {
   onEditTask: (task: TaskItem) => void;
   onToggleAlarm?: (task: TaskItem) => void;
   onQuickReschedule?: (taskId: string, newTime: string) => void;
+  onQuickDuration?: (taskId: string, durationMin: number) => void;
   onDragStartTask?: (taskId: string) => void;
   onDragEndTask?: () => void;
 }
@@ -50,6 +51,7 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
   onEditTask,
   onToggleAlarm,
   onQuickReschedule,
+  onQuickDuration,
   onDragStartTask,
   onDragEndTask,
 }) => {
@@ -61,6 +63,7 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
   const [subDraft, setSubDraft] = useState('');
   const [movingTime, setMovingTime] = useState(false);
   const [moveDraft, setMoveDraft] = useState(task.time);
+  const [durDraft, setDurDraft] = useState(String(task.durationMin));
 
   const subDone = task.subtasks.filter((s) => s.done).length;
   const subTotal = task.subtasks.length;
@@ -122,13 +125,14 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (!onQuickReschedule) return;
+              if (!onQuickReschedule && !onQuickDuration) return;
               setMoveDraft(task.time);
+              setDurDraft(String(task.durationMin));
               setMovingTime((v) => !v);
             }}
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold transition-colors hover:text-[var(--ink)]"
             style={{ background: 'var(--subtle)', color: 'var(--muted)' }}
-            title={lang === 'vi' ? 'Chạm để dời sang mốc giờ khác' : 'Tap to move to another time slot'}
+            title={lang === 'vi' ? 'Chạm để đổi thời lượng hoặc dời mốc giờ' : 'Tap to change duration or time slot'}
           >
             <Clock className="w-3 h-3" />
             {formatDuration(task.durationMin, lang)}
@@ -323,9 +327,9 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
         )}
       </div>
 
-      {/* Mobile-Friendly 1-Tap Quick Reschedule Drawer */}
+      {/* Mobile-Friendly 1-Tap Quick Duration & Reschedule Drawer */}
       <AnimatePresence initial={false}>
-        {movingTime && onQuickReschedule && (
+        {movingTime && (onQuickReschedule || onQuickDuration) && (
           <motion.form
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
@@ -333,43 +337,99 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
             transition={{ duration: 0.2, ease: KURATO_EASE }}
             onSubmit={(e) => {
               e.preventDefault();
-              if (moveDraft) {
+              if (onQuickReschedule && moveDraft && moveDraft !== task.time) {
                 onQuickReschedule(task.id, moveDraft);
-                setMovingTime(false);
               }
+              const parsedDur = parseInt(durDraft, 10);
+              if (onQuickDuration && !Number.isNaN(parsedDur) && parsedDur >= 1) {
+                const clamped = Math.max(1, Math.min(720, parsedDur));
+                if (clamped !== task.durationMin) {
+                  onQuickDuration(task.id, clamped);
+                }
+              }
+              setMovingTime(false);
             }}
             className="overflow-hidden mb-3"
           >
             <div
-              className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 border"
+              className="rounded-xl p-2.5 border space-y-2"
               style={{ background: 'var(--subtle)', borderColor: 'var(--accent)' }}
             >
-              <span className="text-[11px] font-bold shrink-0" style={{ color: 'var(--accent)' }}>
-                {lang === 'vi' ? 'Dời sang giờ:' : 'Move to:'}
-              </span>
-              <input
-                type="time"
-                value={moveDraft}
-                onChange={(e) => setMoveDraft(e.target.value)}
-                className="bg-transparent font-mono font-bold outline-none text-xs"
-                style={{ color: 'var(--ink)' }}
-              />
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="submit"
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold"
-                  style={{ background: 'var(--accent)', color: '#0b1730' }}
-                >
-                  {t.timeline.save}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMovingTime(false)}
-                  className="p-1 rounded-lg"
-                  style={{ color: 'var(--muted)' }}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold" style={{ color: 'var(--muted)' }}>
+                    {lang === 'vi' ? 'Giờ:' : 'Time:'}
+                  </span>
+                  <input
+                    type="time"
+                    value={moveDraft}
+                    onChange={(e) => setMoveDraft(e.target.value)}
+                    className="bg-transparent font-mono font-bold outline-none text-xs"
+                    style={{ color: 'var(--ink)' }}
+                  />
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[11px] font-bold" style={{ color: 'var(--muted)' }}>
+                    {lang === 'vi' ? 'Thời lượng:' : 'Dur:'}
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={720}
+                    value={durDraft}
+                    onChange={(e) => setDurDraft(e.target.value)}
+                    className="w-14 px-1.5 py-0.5 rounded-lg text-center font-mono font-extrabold border outline-none"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--line-strong)',
+                      color: 'var(--ink)',
+                    }}
+                  />
+                  <span className="text-[11px] font-bold" style={{ color: 'var(--muted)' }}>
+                    {lang === 'vi' ? 'p' : 'm'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1">
+                  {[15, 25, 45, 60, 90, 120].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setDurDraft(String(m))}
+                      className="px-1.5 py-0.5 rounded-md font-mono text-[10px] font-bold border"
+                      style={{
+                        background:
+                          Number(durDraft) === m ? 'var(--accent-tint)' : 'transparent',
+                        borderColor:
+                          Number(durDraft) === m ? 'var(--accent)' : 'var(--line)',
+                        color: Number(durDraft) === m ? 'var(--accent)' : 'var(--muted)',
+                      }}
+                    >
+                      {m}{lang === 'vi' ? 'p' : 'm'}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold"
+                    style={{ background: 'var(--accent)', color: '#0b1730' }}
+                  >
+                    {t.timeline.save}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMovingTime(false)}
+                    className="p-1 rounded-lg"
+                    style={{ color: 'var(--muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </motion.form>
