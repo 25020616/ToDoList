@@ -207,7 +207,7 @@ export default function App() {
           }
           setRingingAlarm(null);
         } else if (event.actionId === 'snooze') {
-          scheduleSnoozeAlarm(target, 5, notifSettings.soundEnabled, lang);
+          scheduleSnoozeAlarm(target, 5, notifSettings, lang);
           setRingingAlarm(null);
         } else {
           setSelectedDate(target.date);
@@ -222,7 +222,7 @@ export default function App() {
     return () => {
       handlePromise.then((h) => h.remove()).catch(() => {});
     };
-  }, [store, notifSettings.soundEnabled, lang]);
+  }, [store, notifSettings, lang]);
 
   // Foreground exact-minute Alarm Trigger Loop (works on BOTH iPhone when open & Web!)
   useEffect(() => {
@@ -1518,6 +1518,35 @@ export default function App() {
           saveNotifSettings(next);
           hapticLight();
         }}
+        onApplyCustomRingtone={(meta) => {
+          const next: NotificationSettings = {
+            ...notifSettings,
+            soundEnabled: true,
+            ringtoneMode: 'custom',
+            customRingtone: meta,
+          };
+          setNotifSettings(next);
+          saveNotifSettings(next);
+          showToast(
+            lang === 'vi'
+              ? `Đã đặt chuông báo thức: ${meta.name}`
+              : `Alarm ringtone set: ${meta.name}`
+          );
+        }}
+        onResetRingtoneToBuiltin={() => {
+          const next: NotificationSettings = {
+            ...notifSettings,
+            ringtoneMode: 'builtin',
+            customRingtone: undefined,
+          };
+          setNotifSettings(next);
+          saveNotifSettings(next);
+          showToast(
+            lang === 'vi'
+              ? 'Đã quay về nhạc chuông Crystal Chime mặc định.'
+              : 'Restored default Crystal Chime ringtone.'
+          );
+        }}
         onTestNotification={async () => {
           let perm = notifPermission;
           if (perm !== 'granted') {
@@ -1533,11 +1562,11 @@ export default function App() {
             );
             return;
           }
-          await sendTestAlarmNotification(notifSettings.soundEnabled, lang);
+          await sendTestAlarmNotification(notifSettings, lang);
           showToast(
             isNativeApp()
               ? lang === 'vi'
-                ? 'Đã hẹn thông báo thử sau 3.5 giây — bạn có thể khóa màn hình iPhone để kiểm tra!'
+                ? 'Đã hẹn thông báo thử sau 3.5 giây — khóa màn hình iPhone để nghe chuông!'
                 : 'Test iPhone alarm scheduled in 3.5s — lock your screen to preview!'
               : lang === 'vi'
                 ? 'Đã gửi thông báo thử!'
@@ -1557,8 +1586,8 @@ export default function App() {
                   : 'ToDoList Schedule Alarm Preview',
               notes:
                 lang === 'vi'
-                  ? 'Khi đến mốc giờ thực tế, iPhone sẽ reo chuông báo thức và hiển thị thẻ này.'
-                  : 'At scheduled task time, iPhone rings the alarm and presents quick actions.',
+                  ? 'Khi đến mốc giờ thực tế, iPhone sẽ reo đúng đoạn nhạc chuông bạn đã cắt.'
+                  : 'At scheduled task time, iPhone rings your trimmed alarm clip.',
               category: 'deepwork',
               priority: 'high',
               durationMin: 45,
@@ -1571,7 +1600,7 @@ export default function App() {
 
       <AlarmRingingOverlay
         ringing={ringingAlarm}
-        soundEnabled={notifSettings.soundEnabled}
+        settings={notifSettings}
         lang={lang}
         onComplete={(task) => {
           if (!task.done && task.id !== 'preview-alarm') {
@@ -1582,7 +1611,7 @@ export default function App() {
           setRingingAlarm(null);
         }}
         onSnooze={(task, mins) => {
-          scheduleSnoozeAlarm(task, mins, notifSettings.soundEnabled, lang);
+          scheduleSnoozeAlarm(task, mins, notifSettings, lang);
           hapticLight();
           setRingingAlarm(null);
           showToast(

@@ -5,6 +5,7 @@ import {
 } from '@capacitor/local-notifications';
 import type { Lang, NotificationSettings, TaskItem } from '../types';
 import { formatDuration, formatTimeDisplay, parseDateKey, timeToMinutes } from './dateUtils';
+import { loadCustomRingtoneBlob } from './ringtoneEngine';
 
 export const NOTIF_SETTINGS_KEY = 'giahuy_todolist_notif_settings_v1';
 export const ALARM_ACTION_TYPE_ID = 'TASK_ALARM';
@@ -15,6 +16,7 @@ export const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   alarmMode: 'burst',
   leadMinutes: 5,
   soundEnabled: true,
+  ringtoneMode: 'builtin',
 };
 
 export function loadNotifSettings(): NotificationSettings {
@@ -33,10 +35,20 @@ export function loadNotifSettings(): NotificationSettings {
           ? parsed.leadMinutes
           : 5,
       soundEnabled: parsed.soundEnabled !== false,
+      ringtoneMode: parsed.ringtoneMode === 'custom' && parsed.customRingtone ? 'custom' : 'builtin',
+      customRingtone: parsed.customRingtone,
     };
   } catch {
     return DEFAULT_NOTIF_SETTINGS;
   }
+}
+
+export function getActiveIosSoundName(settings: NotificationSettings): string | undefined {
+  if (!settings.soundEnabled) return undefined;
+  if (settings.ringtoneMode === 'custom' && settings.customRingtone?.iosSoundFile) {
+    return settings.customRingtone.iosSoundFile;
+  }
+  return 'alarm_chime.wav';
 }
 
 export function saveNotifSettings(settings: NotificationSettings) {
@@ -171,7 +183,7 @@ export async function syncTaskNotifications(
       .sort((a, b) => a.at.getTime() - b.at.getTime());
 
     const queue: LocalNotificationSchema[] = [];
-    const soundFile = settings.soundEnabled ? 'alarm_chime.wav' : undefined;
+    const soundFile = getActiveIosSoundName(settings);
 
     for (const { task, at } of upcoming) {
       if (queue.length >= MAX_IOS_PENDING) break;
@@ -253,7 +265,7 @@ export async function syncTaskNotifications(
 export async function scheduleSnoozeAlarm(
   task: TaskItem,
   minutes: number,
-  soundEnabled: boolean,
+  settings: NotificationSettings,
   lang: Lang
 ) {
   const snoozeAt = new Date(Date.now() + minutes * 60 * 1000);
@@ -269,7 +281,7 @@ export async function scheduleSnoozeAlarm(
                 ? `Đã hết ${minutes} phút báo lại — đến lúc bắt đầu rồi!`
                 : `${minutes}-minute snooze finished — time to dive in!`,
             schedule: { at: snoozeAt, allowWhileIdle: true },
-            sound: soundEnabled ? 'alarm_chime.wav' : undefined,
+            sound: getActiveIosSoundName(settings),
             interruptionLevel: 'active',
             actionTypeId: ALARM_ACTION_TYPE_ID,
             extra: { taskId: task.id, kind: 'snooze' },
@@ -291,23 +303,27 @@ export async function scheduleSnoozeAlarm(
   }, minutes * 60 * 1000);
 }
 
-export async function sendTestAlarmNotification(soundEnabled: boolean, lang: Lang) {
+export async function sendTestAlarmNotification(settings: NotificationSettings, lang: Lang) {
   if (isNativeApp()) {
     const at = new Date(Date.now() + 3500);
+    const ringLabel =
+      settings.ringtoneMode === 'custom' && settings.customRingtone
+        ? ` (${settings.customRingtone.name})`
+        : '';
     await LocalNotifications.schedule({
       notifications: [
         {
           id: stableId(`test_alarm_${Date.now()}`),
           title:
             lang === 'vi'
-              ? '⏰ Thử báo thức ToDoList thành công!'
-              : '⏰ ToDoList Alarm Test Ready!',
+              ? `⏰ Thử báo thức ToDoList${ringLabel}`
+              : `⏰ ToDoList Alarm Test${ringLabel}`,
           body:
             lang === 'vi'
-              ? 'Thông báo & chuông báo thức trên iPhone đã hoạt động. Bạn có thể nhấn giữ để thử nút Hoàn thành / Báo lại.'
-              : 'iPhone notifications & alarm ringtone are active. Press & hold to test Quick Actions.',
+              ? 'Thông báo & nhạc chuông trên iPhone đã hoạt động. Nhấn giữ để thử nút Hoàn thành / Báo lại.'
+              : 'iPhone notifications & custom alarm ringtone are active. Press & hold for Quick Actions.',
           schedule: { at, allowWhileIdle: true },
-          sound: soundEnabled ? 'alarm_chime.wav' : undefined,
+          sound: getActiveIosSoundName(settings),
           interruptionLevel: 'active',
           actionTypeId: ALARM_ACTION_TYPE_ID,
           extra: { kind: 'test' },
@@ -321,8 +337,8 @@ export async function sendTestAlarmNotification(soundEnabled: boolean, lang: Lan
   fireWebNotification(
     lang === 'vi' ? '⏰ Thử báo thức ToDoList thành công!' : '⏰ ToDoList Alarm Test Ready!',
     lang === 'vi'
-      ? 'Thông báo trình duyệt đang hoạt động. Khi cài file .IPA trên iPhone sẽ reo chuông báo thức cả khi khóa màn hình!'
-      : 'Browser alerts active. Install the iPhone .IPA for lock-screen native alarm ringtones!'
+      ? 'Thông báo trình duyệt đang hoạt động. Khi cài file .IPA trên iPhone sẽ reo đúng đoạn nhạc chuông bạn đã cắt cả khi khóa màn hình!'
+      : 'Browser alerts active. Install the iPhone .IPA for lock-screen native custom ringtones!'
   );
 }
 
@@ -340,21 +356,39 @@ export function fireWebNotification(title: string, body: string) {
 }
 
 /**
- * Plays our bundled 12-second harmonic alarm_chime.wav in-app (returns stop handle).
+ * Plays either the user's trimmed Spotify/local custom WAV clip (from IndexedDB)
+ * or the bundled 12-second harmonic alarm_chime.wav in-app (returns stop handle).
  */
-export function startInAppAlarmSound(): () => void {
+export function startInAppAlarmSound(settings?: NotificationSettings): () => void {
   let stopped = false;
   let audioEl: HTMLAudioElement | null = null;
-  try {
-    audioEl = new Audio('/alarm_chime.wav');
-    audioEl.loop = true;
-    audioEl.volume = 0.9;
-    audioEl.play().catch(() => {
-      // Autoplay blocked before user gesture; ignore gracefully
-    });
-  } catch {
-    // Ignore
-  }
+  let objectUrl: string | null = null;
+
+  const launch = async () => {
+    let src = '/alarm_chime.wav';
+    if (settings?.ringtoneMode === 'custom') {
+      const blob = await loadCustomRingtoneBlob();
+      if (stopped) return;
+      if (blob) {
+        objectUrl = URL.createObjectURL(blob);
+        src = objectUrl;
+      }
+    }
+    if (stopped) return;
+    try {
+      audioEl = new Audio(src);
+      audioEl.loop = true;
+      audioEl.volume = 0.92;
+      audioEl.play().catch(() => {
+        // Autoplay blocked before user gesture; ignore gracefully
+      });
+    } catch {
+      // Ignore
+    }
+  };
+
+  launch();
+
   return () => {
     if (stopped) return;
     stopped = true;
@@ -362,6 +396,10 @@ export function startInAppAlarmSound(): () => void {
       audioEl.pause();
       audioEl.currentTime = 0;
       audioEl = null;
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
     }
   };
 }

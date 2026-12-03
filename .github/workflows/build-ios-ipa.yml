@@ -90,30 +90,34 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(awk '{print $1}' ToDoList-iOS.ipa.sha256)
-          TAG="ios-v1.0.0"
+          TAG="ios-v1.1.0"
           NOTES=$(cat <<EOF
-          ## ToDoList for iPhone (.IPA) — Full 100% Features + Native Alarm Notifications
+          ## ToDoList for iPhone (v1.1.0 · .IPA) — Full 100% Features + Custom Spotify Ringtone Trimmer
 
           - **Live Web Version:** https://todolist.giahuydevtrai.online/
           - **Direct IPA Download:** \`ToDoList-iOS.ipa\`
           - **SHA-256:** \`$SHA\`
           - **Minimum iOS:** iOS 16.0+ (arm64)
 
-          ### Native iPhone Capabilities Included
+          ### What's New in v1.1.0
+          - **Spotify & Custom Audio Ringtone Trimmer (\`xx:xx - xx:xx\`):** Paste any Spotify track link (\`open.spotify.com/track/...\`), search songs directly, or pick any local full-length \`.mp3/.m4a/.wav\` from iPhone Files → drag the interactive 80-bar waveform handles or type exact \`xx:xx - xx:xx\` timestamps (up to 29s with smooth fade-in/out).
+          - **Native iOS Lock-Screen Custom Sound (\`Library/Sounds/\`):** Automatically encodes your trimmed clip into a 16-bit PCM \`.wav\` and saves it directly inside iOS \`Library/Sounds/\` so iPhone plays your custom song clip right on the Lock Screen even when the app is closed.
+          - **Enhanced Alarm Overlay:** Displays custom song cover art, trimmed range badge, and quick link to open the full track on Spotify.
+
+          ### Core iPhone Capabilities
           - 100% full features from the web app (Branched Daily Timeline, Draggable Date/Month/Year Scrubber, Up Next live countdown & 10-day slot booking, Priorities & Habits Kurato verify morph, Insights 14-day chart, Templates, Pomodoro dock, Dark/Light & VI/EN).
-          - **Native iOS Local Notifications & Alarm Chime:** Bundled 12-second harmonic alarm ringtone (\`alarm_chime.wav\`), Lock Screen interactive actions (**Hoàn thành** / **Báo lại +5 phút**), optional Alarm Repeat Burst (\`T\`, \`T+1m\`, \`T+2m\`), pre-reminders (\`5/10/15m\`), and full-screen in-app Alarm Ring overlay.
-          - **Native iOS Haptics & Share Sheet:** Tactile feedback on task actions & date scrubbing, plus native Share Sheet for exporting \`.ICS\` directly to Apple Calendar and JSON backups to iCloud Files.
+          - Native iOS Local Notifications (\`UNUserNotificationCenter\`), Alarm Burst (\`T\`, \`T+1m\`, \`T+2m\`), pre-reminders (\`5/10/15m\`), Lock Screen quick actions (**Hoàn thành** / **Báo lại +5 phút**), Haptics, and native Share Sheet (\`.ICS\` & JSON).
 
           ### How to Install on iPhone
-          Sideload \`ToDoList-iOS.ipa\` with **SideStore**, **AltStore**, **Sideloadly**, **TrollStore**, or **ESign** — no paid Apple Developer account required. After opening the app, tap the **Bell icon (🔔)** in the top bar and tap **Cấp quyền ngay** to enable iPhone alarm notifications.
+          Sideload \`ToDoList-iOS.ipa\` with **SideStore**, **AltStore**, **Sideloadly**, **TrollStore**, or **ESign** (no paid Apple Developer account required). Open **ToDoList** → tap **Bell (🔔)** → grant notifications → switch to **Nhạc chuông Spotify** to pick & trim your alarm clip.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 --clobber
-            gh release edit "$TAG" --title "ToDoList for iPhone (v1.0.0 · IPA)" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "ToDoList for iPhone (v1.1.0 · Spotify Ringtone & IPA)" --notes "$NOTES" --latest
           else
             gh release create "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 \
-              --title "ToDoList for iPhone (v1.0.0 · IPA)" \
+              --title "ToDoList for iPhone (v1.1.0 · Spotify Ringtone & IPA)" \
               --notes "$NOTES" \
               --latest
           fi

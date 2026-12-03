@@ -28,11 +28,26 @@ export interface TaskItem {
   alarmEnabled?: boolean;
 }
 
+export interface CustomRingtoneMeta {
+  id: string;
+  name: string;
+  artist: string;
+  artworkUrl?: string;
+  source: 'spotify' | 'local';
+  spotifyUrl?: string;
+  startSec: number;
+  endSec: number;
+  totalDurationSec: number;
+  iosSoundFile: string;
+}
+
 export interface NotificationSettings {
   enabled: boolean;
   alarmMode: 'chime' | 'burst';
   leadMinutes: 0 | 5 | 10 | 15;
   soundEnabled: boolean;
+  ringtoneMode: 'builtin' | 'custom';
+  customRingtone?: CustomRingtoneMeta;
 }
 
 export interface RingingAlarm {

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlarmClock,
@@ -6,13 +6,23 @@ import {
   BellOff,
   BellRing,
   Check,
+  ChevronRight,
+  Disc3,
   Download,
+  ExternalLink,
+  Music2,
   Smartphone,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { Lang, NotificationSettings, RingingAlarm, TaskItem } from '../types';
+import type {
+  CustomRingtoneMeta,
+  Lang,
+  NotificationSettings,
+  RingingAlarm,
+  TaskItem,
+} from '../types';
 import { CATEGORY_META } from '../i18n';
 import { formatDuration, formatTimeDisplay } from '../utils/dateUtils';
 import {
@@ -20,13 +30,15 @@ import {
   startInAppAlarmSound,
   type PermissionState,
 } from '../utils/notifications';
+import { formatSecToMmSs } from '../utils/ringtoneEngine';
 import { hapticAlarm } from '../utils/haptics';
 import { KURATO_EASE, KURATO_SPRING } from './MotionPrimitives';
+import { RingtoneStudio } from './RingtoneStudio';
 
 export const IPA_RELEASE_URL = 'https://github.com/25020616/ToDoList/releases/latest';
 
 /* ============================================================================
-   1. Notification & Alarm Control Center Modal
+   1. Notification, Alarm & Spotify Ringtone Control Center Modal
    ============================================================================ */
 interface NotificationCenterModalProps {
   open: boolean;
@@ -37,6 +49,8 @@ interface NotificationCenterModalProps {
   onClose: () => void;
   onRequestPermission: () => Promise<void>;
   onChangeSettings: (next: NotificationSettings) => void;
+  onApplyCustomRingtone: (meta: CustomRingtoneMeta) => void;
+  onResetRingtoneToBuiltin: () => void;
   onTestNotification: () => Promise<void>;
   onPreviewAlarmOverlay: () => void;
 }
@@ -50,10 +64,16 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onClose,
   onRequestPermission,
   onChangeSettings,
+  onApplyCustomRingtone,
+  onResetRingtoneToBuiltin,
   onTestNotification,
   onPreviewAlarmOverlay,
 }) => {
   const native = isNativeApp();
+  const [modalTab, setModalTab] = useState<'alarms' | 'ringtone'>('alarms');
+
+  const activeCustom =
+    settings.ringtoneMode === 'custom' ? settings.customRingtone : undefined;
 
   return (
     <AnimatePresence>
@@ -73,7 +93,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ duration: 0.24, ease: KURATO_EASE }}
             onClick={(e) => e.stopPropagation()}
-            className="bento w-full max-w-lg p-5 md:p-6 space-y-4 max-h-[88dvh] overflow-y-auto thin-scroll"
+            className="bento w-full max-w-xl p-5 md:p-6 space-y-4 max-h-[90dvh] overflow-y-auto thin-scroll"
             style={{ borderColor: 'var(--line-strong)', boxShadow: 'var(--shadow-lg)' }}
           >
             {/* Header */}
@@ -87,7 +107,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 </span>
                 <div>
                   <h2 className="text-base font-extrabold tracking-tight">
-                    {lang === 'vi' ? 'Báo thức & Thông báo lịch trình' : 'Schedule Alarms & Notifications'}
+                    {lang === 'vi'
+                      ? 'Báo thức, Thông báo & Nhạc Spotify'
+                      : 'Alarms, Alerts & Spotify Ringtone'}
                   </h2>
                   <p className="text-[11px] font-semibold" style={{ color: 'var(--muted)' }}>
                     {native
@@ -95,8 +117,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                         ? `Đang chạy app iPhone · đã hẹn ${scheduledCount} thông báo hệ thống`
                         : `iPhone native mode · ${scheduledCount} system alerts scheduled`
                       : lang === 'vi'
-                        ? 'Nhắc đúng giờ kèm chuông báo thức trên web & iPhone (.IPA)'
-                        : 'On-time alarm alerts on web & native iPhone (.IPA)'}
+                        ? 'Cắt nhạc Spotify / file mp3 làm chuông báo thức trên web & iPhone (.IPA)'
+                        : 'Trim Spotify / local tracks into custom alarms on web & iPhone (.IPA)'}
                   </p>
                 </div>
               </div>
@@ -111,265 +133,397 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </button>
             </div>
 
-            {/* Permission Status & Master Enable Card */}
+            {/* 2-Tab KURATO Sliding Switcher: Alarm Settings vs Spotify Ringtone Studio */}
             <div
-              className="rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              style={{
-                background:
-                  settings.enabled && permission === 'granted'
-                    ? 'var(--emerald-bg)'
-                    : 'var(--subtle)',
-                borderColor:
-                  settings.enabled && permission === 'granted'
-                    ? 'rgba(74, 222, 128, 0.34)'
-                    : 'var(--line)',
-              }}
+              className="grid grid-cols-2 p-1 rounded-full border"
+              style={{ background: 'var(--subtle)', borderColor: 'var(--line)' }}
             >
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center gap-2 text-xs font-extrabold">
-                  {settings.enabled && permission === 'granted' ? (
-                    <>
-                      <BellRing className="w-4 h-4" style={{ color: 'var(--emerald)' }} />
-                      <span style={{ color: 'var(--emerald)' }}>
-                        {lang === 'vi' ? 'Báo thức lịch trình đang BẬT' : 'Schedule alarms ACTIVE'}
-                      </span>
-                    </>
-                  ) : permission === 'denied' ? (
-                    <>
-                      <BellOff className="w-4 h-4" style={{ color: 'var(--rose)' }} />
-                      <span style={{ color: 'var(--rose)' }}>
-                        {lang === 'vi'
-                          ? 'Quyền thông báo đang bị chặn'
-                          : 'Notifications are blocked'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Bell className="w-4 h-4" style={{ color: 'var(--amber)' }} />
-                      <span>
-                        {lang === 'vi'
-                          ? 'Chưa bật quyền thông báo'
-                          : 'Notifications not enabled yet'}
-                      </span>
-                    </>
-                  )}
-                </div>
-                <p className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  {permission === 'denied'
-                    ? lang === 'vi'
-                      ? 'Vào Cài đặt iPhone → Thông báo → ToDoList để bật lại.'
-                      : 'Open iPhone Settings → Notifications → ToDoList to allow alerts.'
-                    : lang === 'vi'
-                      ? 'Tự động hẹn báo thức cho mọi lịch trình chưa xong, kể cả khi khóa màn hình.'
-                      : 'Automatically schedules native alarms for every upcoming task, even when locked.'}
-                </p>
-              </div>
-
-              {permission !== 'granted' ? (
-                <button
-                  type="button"
-                  onClick={onRequestPermission}
-                  className="btn btn-primary !text-xs !rounded-full shrink-0"
-                >
-                  <BellRing className="w-3.5 h-3.5" />
-                  {lang === 'vi' ? 'Cấp quyền ngay' : 'Allow alerts'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeSettings({ ...settings, enabled: !settings.enabled })
-                  }
-                  className="btn btn-secondary !text-xs !rounded-full shrink-0"
-                >
-                  {settings.enabled
-                    ? lang === 'vi'
-                      ? 'Tạm tắt'
-                      : 'Pause'
-                    : lang === 'vi'
-                      ? 'Bật lại'
-                      : 'Resume'}
-                </button>
-              )}
-            </div>
-
-            {/* Alarm Mode Selector */}
-            <div className="space-y-2">
-              <label className="text-xs font-extrabold block">
-                {lang === 'vi' ? 'Kiểu reo báo thức khi đến mốc giờ' : 'Alarm style at scheduled time'}
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {(
-                  [
-                    {
-                      id: 'burst',
-                      titleVi: 'Báo thức liên hồi (Khuyên dùng)',
-                      titleEn: 'Alarm Burst (Recommended)',
-                      descVi: 'Chuông 12s đúng giờ + nhắc lại ở phút +1 và +2 nếu chưa tắt',
-                      descEn: '12s ringtone on time + follow-up rings at +1m & +2m',
-                    },
-                    {
-                      id: 'chime',
-                      titleVi: 'Chuông 1 lần',
-                      titleEn: 'Single 12s Chime',
-                      descVi: 'Reo 1 nhịp chuông dài 12 giây đúng mốc giờ lịch trình',
-                      descEn: 'Single 12-second harmonic alarm banner at start time',
-                    },
-                  ] as const
-                ).map((mode) => {
-                  const active = settings.alarmMode === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => onChangeSettings({ ...settings, alarmMode: mode.id })}
-                      className="text-left p-3 rounded-2xl border transition-all"
+              {(
+                [
+                  {
+                    id: 'alarms',
+                    icon: BellRing,
+                    label: lang === 'vi' ? 'Cài đặt báo thức' : 'Alarm settings',
+                  },
+                  {
+                    id: 'ringtone',
+                    icon: Music2,
+                    label: lang === 'vi' ? 'Nhạc chuông Spotify' : 'Spotify ringtone',
+                  },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = modalTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setModalTab(tab.id)}
+                    className="relative isolate flex items-center justify-center gap-1.5 py-2 px-3 rounded-full text-xs font-extrabold transition-colors"
+                    style={{ color: active ? 'var(--pill-active-ink)' : 'var(--muted)' }}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="notif-modal-tab-pill"
+                        transition={KURATO_SPRING}
+                        className="absolute inset-0 -z-10 rounded-full"
+                        style={{ background: 'var(--pill-active-bg)' }}
+                      />
+                    )}
+                    <Icon
+                      className="w-3.5 h-3.5"
                       style={{
-                        background: active ? 'var(--accent-tint)' : 'var(--subtle)',
-                        borderColor: active ? 'var(--accent)' : 'var(--line)',
+                        color:
+                          tab.id === 'ringtone' && active
+                            ? '#4ade80'
+                            : active
+                              ? '#a9c8ff'
+                              : undefined,
                       }}
-                    >
-                      <div className="text-xs font-extrabold" style={{ color: active ? 'var(--accent)' : 'var(--ink)' }}>
-                        {lang === 'vi' ? mode.titleVi : mode.titleEn}
-                      </div>
-                      <p className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
-                        {lang === 'vi' ? mode.descVi : mode.descEn}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+                    />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Pre-Reminder Lead Time */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-extrabold">
-                  {lang === 'vi' ? 'Nhắc trước giờ bắt đầu' : 'Pre-reminder heads-up'}
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeSettings({ ...settings, soundEnabled: !settings.soundEnabled })
-                  }
-                  className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full border"
+            {modalTab === 'ringtone' ? (
+              <RingtoneStudio
+                lang={lang}
+                settings={settings}
+                onApplyCustomRingtone={onApplyCustomRingtone}
+                onResetToBuiltin={onResetRingtoneToBuiltin}
+              />
+            ) : (
+              <div className="space-y-4">
+                {/* Permission Status & Master Enable Card */}
+                <div
+                  className="rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   style={{
-                    background: settings.soundEnabled ? 'var(--accent-tint)' : 'var(--subtle)',
-                    borderColor: settings.soundEnabled ? 'var(--accent)' : 'var(--line)',
-                    color: settings.soundEnabled ? 'var(--accent)' : 'var(--muted)',
+                    background:
+                      settings.enabled && permission === 'granted'
+                        ? 'var(--emerald-bg)'
+                        : 'var(--subtle)',
+                    borderColor:
+                      settings.enabled && permission === 'granted'
+                        ? 'rgba(74, 222, 128, 0.34)'
+                        : 'var(--line)',
                   }}
                 >
-                  {settings.soundEnabled ? (
-                    <Volume2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <VolumeX className="w-3.5 h-3.5" />
-                  )}
-                  {settings.soundEnabled
-                    ? lang === 'vi'
-                      ? 'Âm chuông: Bật'
-                      : 'Sound: On'
-                    : lang === 'vi'
-                      ? 'Âm chuông: Tắt'
-                      : 'Sound: Off'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                {([0, 5, 10, 15] as const).map((mins) => {
-                  const active = settings.leadMinutes === mins;
-                  return (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => onChangeSettings({ ...settings, leadMinutes: mins })}
-                      className="py-2 rounded-xl text-xs font-bold border transition-all"
-                      style={{
-                        background: active ? 'var(--pill-active-bg)' : 'var(--subtle)',
-                        borderColor: active ? 'var(--accent)' : 'var(--line)',
-                        color: active ? 'var(--pill-active-ink)' : 'var(--muted)',
-                      }}
-                    >
-                      {mins === 0
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-extrabold">
+                      {settings.enabled && permission === 'granted' ? (
+                        <>
+                          <BellRing className="w-4 h-4" style={{ color: 'var(--emerald)' }} />
+                          <span style={{ color: 'var(--emerald)' }}>
+                            {lang === 'vi'
+                              ? 'Báo thức lịch trình đang BẬT'
+                              : 'Schedule alarms ACTIVE'}
+                          </span>
+                        </>
+                      ) : permission === 'denied' ? (
+                        <>
+                          <BellOff className="w-4 h-4" style={{ color: 'var(--rose)' }} />
+                          <span style={{ color: 'var(--rose)' }}>
+                            {lang === 'vi'
+                              ? 'Quyền thông báo đang bị chặn'
+                              : 'Notifications are blocked'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Bell className="w-4 h-4" style={{ color: 'var(--amber)' }} />
+                          <span>
+                            {lang === 'vi'
+                              ? 'Chưa bật quyền thông báo'
+                              : 'Notifications not enabled yet'}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                      {permission === 'denied'
                         ? lang === 'vi'
-                          ? 'Đúng giờ'
-                          : 'On time'
+                          ? 'Vào Cài đặt iPhone → Thông báo → ToDoList để bật lại.'
+                          : 'Open iPhone Settings → Notifications → ToDoList to allow alerts.'
                         : lang === 'vi'
-                          ? `Trước ${mins}p`
-                          : `${mins}m early`}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                          ? 'Tự động hẹn báo thức cho mọi lịch trình chưa xong, kể cả khi khóa màn hình.'
+                          : 'Automatically schedules native alarms for every upcoming task, even when locked.'}
+                    </p>
+                  </div>
 
-            {/* Test Alarm Buttons */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onTestNotification}
-                className="btn btn-primary flex-1 !text-xs"
-              >
-                <BellRing className="w-4 h-4" />
-                {native
-                  ? lang === 'vi'
-                    ? 'Thử thông báo iPhone (sau 3.5 giây)'
-                    : 'Test iPhone alert (in 3.5s)'
-                  : lang === 'vi'
-                    ? 'Gửi thông báo thử ngay'
-                    : 'Send test notification'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onPreviewAlarmOverlay();
-                }}
-                className="btn btn-secondary !text-xs"
-              >
-                <AlarmClock className="w-4 h-4" />
-                {lang === 'vi' ? 'Thử màn hình reo chuông' : 'Preview alarm screen'}
-              </button>
-            </div>
-
-            {/* Download iPhone .IPA Banner (shown on web so user can grab .IPA directly!) */}
-            {!native && (
-              <div
-                className="rounded-2xl p-4 border space-y-2.5"
-                style={{
-                  background:
-                    'linear-gradient(135deg, rgba(35, 62, 111, 0.36), rgba(18, 26, 42, 0.72))',
-                  borderColor: 'rgba(169, 200, 255, 0.3)',
-                }}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--accent-tint)', color: 'var(--accent)' }}
+                  {permission !== 'granted' ? (
+                    <button
+                      type="button"
+                      onClick={onRequestPermission}
+                      className="btn btn-primary !text-xs !rounded-full shrink-0"
                     >
-                      <Smartphone className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <div className="text-xs font-extrabold">
-                        {lang === 'vi' ? 'Phiên bản iPhone (.IPA) — Full 100% tính năng' : 'iPhone App (.IPA) — 100% Full Features'}
+                      <BellRing className="w-3.5 h-3.5" />
+                      {lang === 'vi' ? 'Cấp quyền ngay' : 'Allow alerts'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeSettings({ ...settings, enabled: !settings.enabled })
+                      }
+                      className="btn btn-secondary !text-xs !rounded-full shrink-0"
+                    >
+                      {settings.enabled
+                        ? lang === 'vi'
+                          ? 'Tạm tắt'
+                          : 'Pause'
+                        : lang === 'vi'
+                          ? 'Bật lại'
+                          : 'Resume'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Shortcut to Spotify Ringtone Studio */}
+                <button
+                  type="button"
+                  onClick={() => setModalTab('ringtone')}
+                  className="w-full rounded-2xl p-3.5 border flex items-center justify-between gap-3 text-left transition-colors hover:border-[var(--accent)]"
+                  style={{
+                    background: activeCustom
+                      ? 'linear-gradient(135deg, rgba(29, 185, 84, 0.14), rgba(18, 26, 42, 0.6))'
+                      : 'var(--surface-raised)',
+                    borderColor: activeCustom ? 'rgba(29, 185, 84, 0.4)' : 'var(--line)',
+                  }}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {activeCustom?.artworkUrl ? (
+                      <img
+                        src={activeCustom.artworkUrl}
+                        alt={activeCustom.name}
+                        className="w-10 h-10 rounded-xl object-cover shrink-0"
+                      />
+                    ) : (
+                      <span
+                        className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                        style={{
+                          background: 'rgba(29, 185, 84, 0.18)',
+                          color: '#4ade80',
+                        }}
+                      >
+                        <Music2 className="w-5 h-5" />
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold truncate">
+                        {activeCustom
+                          ? activeCustom.name
+                          : lang === 'vi'
+                            ? 'Đổi tiếng chuông từ Spotify / Cắt đoạn xx:xx - xx:xx'
+                            : 'Custom Spotify Ringtone / Trim xx:xx - xx:xx'}
                       </div>
-                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-                        {lang === 'vi'
-                          ? 'Cài trực tiếp bằng SideStore / AltStore / Sideloadly / TrollStore. Có thông báo màn hình khóa + chuông báo thức 12s + rung Haptics.'
-                          : 'Sideload via SideStore / AltStore / Sideloadly / TrollStore. Includes native lock-screen alarms, 12s chime & Haptics.'}
-                      </p>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
+                        {activeCustom
+                          ? `${activeCustom.artist} · ${formatSecToMmSs(activeCustom.startSec)} – ${formatSecToMmSs(activeCustom.endSec)}`
+                          : lang === 'vi'
+                            ? 'Hiện đang dùng: Crystal Chime 12s · Nhấn để chọn nhạc Spotify'
+                            : 'Active: Crystal Chime 12s · Tap to pick & trim a track'}
+                      </div>
                     </div>
                   </div>
+                  <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--muted)' }} />
+                </button>
+
+                {/* Alarm Mode Selector */}
+                <div className="space-y-2">
+                  <label className="text-xs font-extrabold block">
+                    {lang === 'vi'
+                      ? 'Kiểu reo báo thức khi đến mốc giờ'
+                      : 'Alarm style at scheduled time'}
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'burst',
+                          titleVi: 'Báo thức liên hồi (Khuyên dùng)',
+                          titleEn: 'Alarm Burst (Recommended)',
+                          descVi: 'Reo đúng giờ + nhắc lại ở phút +1 và +2 nếu chưa tắt',
+                          descEn: 'Rings on time + follow-up alerts at +1m & +2m',
+                        },
+                        {
+                          id: 'chime',
+                          titleVi: 'Chuông 1 lần',
+                          titleEn: 'Single Ring',
+                          descVi: 'Reo 1 nhịp chuông đúng mốc giờ lịch trình',
+                          descEn: 'Single alarm banner & ringtone at start time',
+                        },
+                      ] as const
+                    ).map((mode) => {
+                      const active = settings.alarmMode === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => onChangeSettings({ ...settings, alarmMode: mode.id })}
+                          className="text-left p-3 rounded-2xl border transition-all"
+                          style={{
+                            background: active ? 'var(--accent-tint)' : 'var(--subtle)',
+                            borderColor: active ? 'var(--accent)' : 'var(--line)',
+                          }}
+                        >
+                          <div
+                            className="text-xs font-extrabold"
+                            style={{ color: active ? 'var(--accent)' : 'var(--ink)' }}
+                          >
+                            {lang === 'vi' ? mode.titleVi : mode.titleEn}
+                          </div>
+                          <p
+                            className="text-[11px] mt-0.5 leading-snug"
+                            style={{ color: 'var(--muted)' }}
+                          >
+                            {lang === 'vi' ? mode.descVi : mode.descEn}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <a
-                  href={IPA_RELEASE_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-secondary !w-full !text-xs !rounded-xl"
-                >
-                  <Download className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  {lang === 'vi' ? 'Tải file ToDoList-iOS.ipa (GitHub Releases)' : 'Download ToDoList-iOS.ipa (GitHub Releases)'}
-                </a>
+
+                {/* Pre-Reminder Lead Time */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-extrabold">
+                      {lang === 'vi' ? 'Nhắc trước giờ bắt đầu' : 'Pre-reminder heads-up'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeSettings({
+                          ...settings,
+                          soundEnabled: !settings.soundEnabled,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full border"
+                      style={{
+                        background: settings.soundEnabled
+                          ? 'var(--accent-tint)'
+                          : 'var(--subtle)',
+                        borderColor: settings.soundEnabled ? 'var(--accent)' : 'var(--line)',
+                        color: settings.soundEnabled ? 'var(--accent)' : 'var(--muted)',
+                      }}
+                    >
+                      {settings.soundEnabled ? (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      )}
+                      {settings.soundEnabled
+                        ? lang === 'vi'
+                          ? 'Âm chuông: Bật'
+                          : 'Sound: On'
+                        : lang === 'vi'
+                          ? 'Âm chuông: Tắt'
+                          : 'Sound: Off'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {([0, 5, 10, 15] as const).map((mins) => {
+                      const active = settings.leadMinutes === mins;
+                      return (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => onChangeSettings({ ...settings, leadMinutes: mins })}
+                          className="py-2 rounded-xl text-xs font-bold border transition-all"
+                          style={{
+                            background: active ? 'var(--pill-active-bg)' : 'var(--subtle)',
+                            borderColor: active ? 'var(--accent)' : 'var(--line)',
+                            color: active ? 'var(--pill-active-ink)' : 'var(--muted)',
+                          }}
+                        >
+                          {mins === 0
+                            ? lang === 'vi'
+                              ? 'Đúng giờ'
+                              : 'On time'
+                            : lang === 'vi'
+                              ? `Trước ${mins}p`
+                              : `${mins}m early`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Test Alarm Buttons */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onTestNotification}
+                    className="btn btn-primary flex-1 !text-xs"
+                  >
+                    <BellRing className="w-4 h-4" />
+                    {native
+                      ? lang === 'vi'
+                        ? 'Thử thông báo iPhone (sau 3.5 giây)'
+                        : 'Test iPhone alert (in 3.5s)'
+                      : lang === 'vi'
+                        ? 'Gửi thông báo thử ngay'
+                        : 'Send test notification'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onPreviewAlarmOverlay();
+                    }}
+                    className="btn btn-secondary !text-xs"
+                  >
+                    <AlarmClock className="w-4 h-4" />
+                    {lang === 'vi' ? 'Thử màn hình reo chuông' : 'Preview alarm screen'}
+                  </button>
+                </div>
+
+                {/* Download iPhone .IPA Banner (shown on web) */}
+                {!native && (
+                  <div
+                    className="rounded-2xl p-4 border space-y-2.5"
+                    style={{
+                      background:
+                        'linear-gradient(135deg, rgba(35, 62, 111, 0.36), rgba(18, 26, 42, 0.72))',
+                      borderColor: 'rgba(169, 200, 255, 0.3)',
+                    }}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                        style={{ background: 'var(--accent-tint)', color: 'var(--accent)' }}
+                      >
+                        <Smartphone className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-extrabold">
+                          {lang === 'vi'
+                            ? 'Phiên bản iPhone (.IPA) — Full 100% + Chuông Spotify'
+                            : 'iPhone App (.IPA) — 100% Full + Spotify Ringtones'}
+                        </div>
+                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                          {lang === 'vi'
+                            ? 'Cài trực tiếp bằng SideStore / AltStore / Sideloadly / TrollStore. Đoạn nhạc bạn cắt được tự ghi vào iOS Library/Sounds để reo cả khi khóa màn hình.'
+                            : 'Sideload via SideStore / AltStore / Sideloadly / TrollStore. Trimmed clips write straight into iOS Library/Sounds for lock-screen playback.'}
+                        </p>
+                      </div>
+                    </div>
+                    <a
+                      href={IPA_RELEASE_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-secondary !w-full !text-xs !rounded-xl"
+                    >
+                      <Download className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                      {lang === 'vi'
+                        ? 'Tải file ToDoList-iOS.ipa (GitHub Releases)'
+                        : 'Download ToDoList-iOS.ipa (GitHub Releases)'}
+                    </a>
+                  </div>
+                )}
               </div>
             )}
           </motion.div>
@@ -384,7 +538,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
    ============================================================================ */
 interface AlarmRingingOverlayProps {
   ringing: RingingAlarm | null;
-  soundEnabled: boolean;
+  settings: NotificationSettings;
   lang: Lang;
   onComplete: (task: TaskItem) => void;
   onSnooze: (task: TaskItem, minutes: number) => void;
@@ -393,7 +547,7 @@ interface AlarmRingingOverlayProps {
 
 export const AlarmRingingOverlay: React.FC<AlarmRingingOverlayProps> = ({
   ringing,
-  soundEnabled,
+  settings,
   lang,
   onComplete,
   onSnooze,
@@ -403,12 +557,15 @@ export const AlarmRingingOverlay: React.FC<AlarmRingingOverlayProps> = ({
     if (!ringing) return;
     hapticAlarm();
     const hapticLoop = window.setInterval(() => hapticAlarm(), 2600);
-    const stopSound = soundEnabled ? startInAppAlarmSound() : () => {};
+    const stopSound = settings.soundEnabled ? startInAppAlarmSound(settings) : () => {};
     return () => {
       window.clearInterval(hapticLoop);
       stopSound();
     };
-  }, [ringing, soundEnabled]);
+  }, [ringing, settings]);
+
+  const activeCustom =
+    settings.ringtoneMode === 'custom' ? settings.customRingtone : undefined;
 
   return (
     <AnimatePresence>
@@ -436,32 +593,49 @@ export const AlarmRingingOverlay: React.FC<AlarmRingingOverlayProps> = ({
               boxShadow: '0 24px 80px rgba(2, 6, 18, 0.72)',
             }}
           >
-            {/* Animated Pulsing Alarm Emblem */}
+            {/* Animated Pulsing Alarm / Album Art Emblem */}
             <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
               <motion.span
                 animate={{ scale: [1, 1.55, 1.75], opacity: [0.55, 0.2, 0] }}
                 transition={{ duration: 1.8, repeat: Infinity, ease: 'easeOut' }}
                 className="absolute inset-0 rounded-full"
-                style={{ border: '2px solid #a9c8ff' }}
+                style={{
+                  border: `2px solid ${activeCustom?.source === 'spotify' ? '#1DB954' : '#a9c8ff'}`,
+                }}
               />
               <motion.span
                 animate={{ scale: [1, 1.35, 1.55], opacity: [0.65, 0.25, 0] }}
-                transition={{ duration: 1.8, delay: 0.45, repeat: Infinity, ease: 'easeOut' }}
+                transition={{
+                  duration: 1.8,
+                  delay: 0.45,
+                  repeat: Infinity,
+                  ease: 'easeOut',
+                }}
                 className="absolute inset-0 rounded-full"
                 style={{ border: '2px solid #7498f4' }}
               />
-              <motion.div
-                animate={{ rotate: [-10, 10, -8, 8, 0] }}
-                transition={{ duration: 0.75, repeat: Infinity, repeatDelay: 0.6 }}
-                className="w-16 h-16 rounded-full flex items-center justify-center relative z-10"
-                style={{
-                  background: 'linear-gradient(135deg, #b8d3ff, #7498f4)',
-                  color: '#0b1730',
-                  boxShadow: '0 8px 28px rgba(116, 152, 244, 0.45)',
-                }}
-              >
-                <AlarmClock className="w-8 h-8" strokeWidth={2.4} />
-              </motion.div>
+
+              {activeCustom?.artworkUrl ? (
+                <img
+                  src={activeCustom.artworkUrl}
+                  alt={activeCustom.name}
+                  className="w-16 h-16 rounded-full object-cover relative z-10 border-2 shadow-xl animate-[spin_10s_linear_infinite]"
+                  style={{ borderColor: '#4ade80' }}
+                />
+              ) : (
+                <motion.div
+                  animate={{ rotate: [-10, 10, -8, 8, 0] }}
+                  transition={{ duration: 0.75, repeat: Infinity, repeatDelay: 0.6 }}
+                  className="w-16 h-16 rounded-full flex items-center justify-center relative z-10"
+                  style={{
+                    background: 'linear-gradient(135deg, #b8d3ff, #7498f4)',
+                    color: '#0b1730',
+                    boxShadow: '0 8px 28px rgba(116, 152, 244, 0.45)',
+                  }}
+                >
+                  <AlarmClock className="w-8 h-8" strokeWidth={2.4} />
+                </motion.div>
+              )}
             </div>
 
             {/* Time & Task Info */}
@@ -488,6 +662,38 @@ export const AlarmRingingOverlay: React.FC<AlarmRingingOverlayProps> = ({
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--muted)' }}>
                   {ringing.task.notes}
                 </p>
+              )}
+
+              {/* Active Ringtone Now-Playing Pill */}
+              {activeCustom && (
+                <div className="pt-2 flex flex-col items-center gap-1.5">
+                  <div
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold border"
+                    style={{
+                      background: 'rgba(29, 185, 84, 0.14)',
+                      borderColor: 'rgba(29, 185, 84, 0.35)',
+                      color: '#4ade80',
+                    }}
+                  >
+                    <Disc3 className="w-3.5 h-3.5 animate-spin" />
+                    <span className="truncate max-w-[200px]">{activeCustom.name}</span>
+                    <span className="font-mono text-[10px] opacity-85">
+                      {formatSecToMmSs(activeCustom.startSec)}–{formatSecToMmSs(activeCustom.endSec)}
+                    </span>
+                  </div>
+                  {activeCustom.spotifyUrl && (
+                    <a
+                      href={activeCustom.spotifyUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold hover:underline"
+                      style={{ color: '#4ade80' }}
+                    >
+                      {lang === 'vi' ? 'Mở bản full trên Spotify' : 'Open full track on Spotify'}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
               )}
             </div>
 
