@@ -39,7 +39,9 @@ interface UndoToastProps {
 
 export const UndoToast: React.FC<UndoToastProps> = ({ toast, onDismiss }) => {
   return (
-    <div className="fixed bottom-24 md:bottom-20 inset-x-0 z-50 flex justify-center pointer-events-none px-4">
+    <div
+      className="fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4 top-[calc(env(safe-area-inset-top,0px)+108px)] md:top-auto md:bottom-24"
+    >
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -335,19 +337,24 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
           style={{ background: 'rgba(5, 10, 24, 0.68)', backdropFilter: 'blur(10px)' }}
         >
           <motion.form
-            initial={{ opacity: 0, y: 16, scale: 0.95 }}
+            initial={{ opacity: 0, y: 28, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            exit={{ opacity: 0, y: 24, scale: 0.98 }}
             transition={{ duration: 0.24, ease: KURATO_EASE }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSubmit}
-            className="bento w-full max-w-lg p-5 md:p-6 space-y-4"
-            style={{ borderColor: 'var(--line-strong)', boxShadow: 'var(--shadow-lg)' }}
+            className="bento w-full max-w-lg p-5 md:p-6 space-y-4 rounded-b-none sm:rounded-[20px] rounded-t-3xl max-h-[90dvh] overflow-y-auto thin-scroll"
+            style={{
+              borderColor: 'var(--line-strong)',
+              boxShadow: 'var(--shadow-lg)',
+              paddingBottom: 'calc(20px + env(safe-area-inset-bottom, 0px))',
+            }}
           >
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1 mb-1" style={{ background: 'var(--line-strong)' }} />
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-extrabold tracking-tight flex items-center gap-2">
                 <Sparkles className="w-4 h-4" style={{ color: 'var(--accent)' }} />

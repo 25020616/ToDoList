@@ -90,34 +90,31 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(awk '{print $1}' ToDoList-iOS.ipa.sha256)
-          TAG="ios-v1.1.0"
+          TAG="ios-v1.2.0"
           NOTES=$(cat <<EOF
-          ## ToDoList for iPhone (v1.1.0 · .IPA) — Full 100% Features + Custom Spotify Ringtone Trimmer
+          ## ToDoList for iPhone (v1.2.0 · .IPA) — Native OTA Auto-Updates, Zero Input Auto-Zoom & Spotify Ringtone Studio
 
           - **Live Web Version:** https://todolist.giahuydevtrai.online/
           - **Direct IPA Download:** \`ToDoList-iOS.ipa\`
           - **SHA-256:** \`$SHA\`
           - **Minimum iOS:** iOS 16.0+ (arm64)
 
-          ### What's New in v1.1.0
-          - **Spotify & Custom Audio Ringtone Trimmer (\`xx:xx - xx:xx\`):** Paste any Spotify track link (\`open.spotify.com/track/...\`), search songs directly, or pick any local full-length \`.mp3/.m4a/.wav\` from iPhone Files → drag the interactive 80-bar waveform handles or type exact \`xx:xx - xx:xx\` timestamps (up to 29s with smooth fade-in/out).
-          - **Native iOS Lock-Screen Custom Sound (\`Library/Sounds/\`):** Automatically encodes your trimmed clip into a 16-bit PCM \`.wav\` and saves it directly inside iOS \`Library/Sounds/\` so iPhone plays your custom song clip right on the Lock Screen even when the app is closed.
-          - **Enhanced Alarm Overlay:** Displays custom song cover art, trimmed range badge, and quick link to open the full track on Spotify.
+          ### What's New in v1.2.0
+          - **Built-In Live OTA Updates (No More Re-Signing IPA!):** Install v1.2.0 once — all future UI tweaks, mobile fixes, and new features download straight inside the app from \`todolist.giahuydevtrai.online/ota-manifest.json\` while preserving 100% of your data, offline support, and native iOS plugins.
+          - **Zero iPhone Input Auto-Zoom:** Native WKWebView zoom lock (\`ToDoBridgeViewController\`) + \`16px\` mobile inputs + \`maximum-scale=1\` completely fix iPhone zooming in when typing tasks/subtasks.
+          - **iPhone UX Overhaul:** Frosted Dynamic Island / Status Bar safe-area shield, native iOS bottom-sheet modals, horizontal snap-scrolling time slots, 1-tap quick reschedule picker on every card, single-line swipeable filter ribbon, and non-overlapping Undo toast placement.
+          - **Direct Spotify Ringtone Studio Button (🎵):** Dedicated top-bar Music button opens the Spotify & local \`.mp3/.m4a\` \`xx:xx - xx:xx\` 80-bar waveform trimmer directly and writes trimmed \`.wav\` clips straight into iOS \`Library/Sounds/\`.
 
-          ### Core iPhone Capabilities
-          - 100% full features from the web app (Branched Daily Timeline, Draggable Date/Month/Year Scrubber, Up Next live countdown & 10-day slot booking, Priorities & Habits Kurato verify morph, Insights 14-day chart, Templates, Pomodoro dock, Dark/Light & VI/EN).
-          - Native iOS Local Notifications (\`UNUserNotificationCenter\`), Alarm Burst (\`T\`, \`T+1m\`, \`T+2m\`), pre-reminders (\`5/10/15m\`), Lock Screen quick actions (**Hoàn thành** / **Báo lại +5 phút**), Haptics, and native Share Sheet (\`.ICS\` & JSON).
-
-          ### How to Install on iPhone
-          Sideload \`ToDoList-iOS.ipa\` with **SideStore**, **AltStore**, **Sideloadly**, **TrollStore**, or **ESign** (no paid Apple Developer account required). Open **ToDoList** → tap **Bell (🔔)** → grant notifications → switch to **Nhạc chuông Spotify** to pick & trim your alarm clip.
+          ### How to Update / Install on iPhone
+          Sideload \`ToDoList-iOS.ipa\` **over your existing ToDoList app** (same Bundle ID \`online.giahuydevtrai.todolist\` — no need to delete the app, your tasks are preserved!) via **SideStore**, **AltStore**, **Sideloadly**, **TrollStore**, or **ESign**. From v1.2.0 onward, future updates apply live inside the app automatically!
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 --clobber
-            gh release edit "$TAG" --title "ToDoList for iPhone (v1.1.0 · Spotify Ringtone & IPA)" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "ToDoList for iPhone (v1.2.0 · OTA Live Update + Mobile UX + Spotify Ringtone)" --notes "$NOTES" --latest
           else
             gh release create "$TAG" ToDoList-iOS.ipa ToDoList-iOS.ipa.sha256 \
-              --title "ToDoList for iPhone (v1.1.0 · Spotify Ringtone & IPA)" \
+              --title "ToDoList for iPhone (v1.2.0 · OTA Live Update + Mobile UX + Spotify Ringtone)" \
               --notes "$NOTES" \
               --latest
           fi

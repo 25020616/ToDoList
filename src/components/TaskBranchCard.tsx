@@ -31,6 +31,7 @@ interface TaskBranchCardProps {
   onStartFocus: (task: TaskItem) => void;
   onEditTask: (task: TaskItem) => void;
   onToggleAlarm?: (task: TaskItem) => void;
+  onQuickReschedule?: (taskId: string, newTime: string) => void;
   onDragStartTask?: (taskId: string) => void;
   onDragEndTask?: () => void;
 }
@@ -48,6 +49,7 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
   onStartFocus,
   onEditTask,
   onToggleAlarm,
+  onQuickReschedule,
   onDragStartTask,
   onDragEndTask,
 }) => {
@@ -57,6 +59,8 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
 
   const [addingSub, setAddingSub] = useState(false);
   const [subDraft, setSubDraft] = useState('');
+  const [movingTime, setMovingTime] = useState(false);
+  const [moveDraft, setMoveDraft] = useState(task.time);
 
   const subDone = task.subtasks.filter((s) => s.done).length;
   const subTotal = task.subtasks.length;
@@ -115,13 +119,20 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
             <span className="w-1.5 h-1.5 rounded-full" style={{ background: cat.dot }} />
             {lang === 'vi' ? cat.labelVi : cat.labelEn}
           </span>
-          <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold"
+          <button
+            type="button"
+            onClick={() => {
+              if (!onQuickReschedule) return;
+              setMoveDraft(task.time);
+              setMovingTime((v) => !v);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold transition-colors hover:text-[var(--ink)]"
             style={{ background: 'var(--subtle)', color: 'var(--muted)' }}
+            title={lang === 'vi' ? 'Chạm để dời sang mốc giờ khác' : 'Tap to move to another time slot'}
           >
             <Clock className="w-3 h-3" />
             {formatDuration(task.durationMin, lang)}
-          </span>
+          </button>
           {onToggleAlarm && !task.done && (
             <button
               type="button"
@@ -311,6 +322,59 @@ export const TaskBranchCard: React.FC<TaskBranchCardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Mobile-Friendly 1-Tap Quick Reschedule Drawer */}
+      <AnimatePresence initial={false}>
+        {movingTime && onQuickReschedule && (
+          <motion.form
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: KURATO_EASE }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (moveDraft) {
+                onQuickReschedule(task.id, moveDraft);
+                setMovingTime(false);
+              }
+            }}
+            className="overflow-hidden mb-3"
+          >
+            <div
+              className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 border"
+              style={{ background: 'var(--subtle)', borderColor: 'var(--accent)' }}
+            >
+              <span className="text-[11px] font-bold shrink-0" style={{ color: 'var(--accent)' }}>
+                {lang === 'vi' ? 'Dời sang giờ:' : 'Move to:'}
+              </span>
+              <input
+                type="time"
+                value={moveDraft}
+                onChange={(e) => setMoveDraft(e.target.value)}
+                className="bg-transparent font-mono font-bold outline-none text-xs"
+                style={{ color: 'var(--ink)' }}
+              />
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold"
+                  style={{ background: 'var(--accent)', color: '#0b1730' }}
+                >
+                  {t.timeline.save}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMovingTime(false)}
+                  className="p-1 rounded-lg"
+                  style={{ color: 'var(--muted)' }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
 
       {/* Inline Subtask Composer */}
       <AnimatePresence initial={false}>

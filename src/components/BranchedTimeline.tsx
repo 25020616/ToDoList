@@ -308,9 +308,15 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
     <div className="timeline-stage overflow-hidden">
       {/* Subtle Horizontal Pan Controls */}
       <div className="flex items-center justify-between px-4 pt-3 pb-1 text-[11px] font-semibold">
-        <span className="inline-flex items-center gap-2" style={{ color: 'var(--muted)' }}>
+        <span className="hidden md:inline-flex items-center gap-2" style={{ color: 'var(--muted)' }}>
           <span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--accent)' }} />
           {t.timeline.dragHint}
+        </span>
+        <span className="inline-flex md:hidden items-center gap-2" style={{ color: 'var(--muted)' }}>
+          <span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--accent)' }} />
+          {lang === 'vi'
+            ? 'Vuốt ngang chuyển mốc giờ · Chạm thời lượng để dời lịch'
+            : 'Swipe across time slots · Tap duration pill to reschedule'}
         </span>
         <div className="flex items-center gap-1.5">
           <button
@@ -335,7 +341,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
       </div>
 
       {/* Scrollable Horizontal Branch Rail */}
-      <div ref={scrollRef} className="timeline-scroll px-5 pb-7 pt-2">
+      <div ref={scrollRef} className="timeline-scroll px-4 sm:px-5 pb-9 pt-2">
         <motion.div
           key={`canvas-${selectedDate}`}
           initial={{ opacity: 0.4 }}
@@ -374,10 +380,11 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                   setDragOverSlot(null);
                   setDraggingTaskId(null);
                 }}
-                className="relative flex flex-col shrink-0 transition-colors rounded-2xl"
+                className="relative flex flex-col shrink-0 transition-colors rounded-2xl snap-start"
                 style={{
-                  width: isCollapsed ? 210 : 'min(376px, calc(100vw - 56px))',
-                  paddingRight: 18,
+                  width: isCollapsed ? 210 : 'min(372px, calc(100vw - 44px))',
+                  paddingLeft: 4,
+                  paddingRight: 16,
                   background: isDropTarget ? 'var(--accent-tint)' : 'transparent',
                   outline: isDropTarget ? '1.5px dashed var(--accent)' : 'none',
                   outlineOffset: -4,
@@ -708,6 +715,7 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                             onStartFocus={onStartFocus}
                             onEditTask={onEditTask}
                             onToggleAlarm={onToggleAlarm}
+                            onQuickReschedule={onMoveTaskToSlot}
                             onDragStartTask={(id) => setDraggingTaskId(id)}
                             onDragEndTask={() => {
                               setDraggingTaskId(null);
@@ -751,6 +759,14 @@ export const BranchedTimeline: React.FC<BranchedTimelineProps> = ({
                               <input
                                 type="text"
                                 autoFocus
+                                onFocus={(e) => {
+                                  window.setTimeout(() => {
+                                    e.currentTarget.scrollIntoView({
+                                      behavior: 'smooth',
+                                      block: 'center',
+                                    });
+                                  }, 260);
+                                }}
                                 value={branchDraft}
                                 onChange={(e) => setBranchDraft(e.target.value)}
                                 onKeyDown={(e) => {

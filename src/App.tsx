@@ -19,7 +19,9 @@ import {
   Keyboard,
   LayoutList,
   Moon,
+  Music2,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Smartphone,
@@ -73,6 +75,11 @@ import {
   type PermissionState,
 } from './utils/notifications';
 import { hapticLight, hapticSuccess } from './utils/haptics';
+import {
+  checkForOtaUpdate,
+  downloadAndApplyOtaUpdate,
+  type OtaManifest,
+} from './utils/otaUpdater';
 import { AnimatedNumber, KURATO_EASE, KURATO_SPRING } from './components/MotionPrimitives';
 import { BranchedTimeline } from './components/BranchedTimeline';
 import { DateScrubberBar } from './components/DateScrubberBar';
@@ -132,6 +139,10 @@ export default function App() {
   const [toast, setToast] = useState<ToastAction | null>(null);
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [notifInitialTab, setNotifInitialTab] = useState<'alarms' | 'ringtone'>('alarms');
+  const [availableOta, setAvailableOta] = useState<OtaManifest | null>(null);
+  const [otaApplying, setOtaApplying] = useState(false);
+  const [otaProgress, setOtaProgress] = useState('');
   const [notifSettings, setNotifSettings] = useState<NotificationSettings>(loadNotifSettings);
   const [notifPermission, setNotifPermission] = useState<PermissionState>('prompt');
   const [scheduledNotifCount, setScheduledNotifCount] = useState(0);
@@ -177,8 +188,24 @@ export default function App() {
         });
       }
     });
+
+    // Silent background OTA update check on native iPhone app (3s after startup)
+    let otaTimer: number | undefined;
+    if (isNativeApp()) {
+      otaTimer = window.setTimeout(() => {
+        checkForOtaUpdate()
+          .then((res) => {
+            if (active && res.hasUpdate && res.remoteManifest) {
+              setAvailableOta(res.remoteManifest);
+            }
+          })
+          .catch(() => {});
+      }, 3000);
+    }
+
     return () => {
       active = false;
+      if (otaTimer) window.clearTimeout(otaTimer);
     };
   }, []);
 
@@ -558,6 +585,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {/* Solid blurred shield behind iPhone Dynamic Island / Status Bar */}
+      <div className="ios-status-shield" aria-hidden="true" />
+
       {/* ==================== STICKY FLOATING GLASS CHROME (giahuydevtrai DNA) ==================== */}
       <header className="app-container chrome">
         <div className="chrome-top">
@@ -671,7 +701,28 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setNotifModalOpen(true)}
+              onClick={() => {
+                setNotifInitialTab('ringtone');
+                setNotifModalOpen(true);
+              }}
+              className="btn btn-secondary btn-icon relative"
+              aria-label={lang === 'vi' ? 'Nhạc chuông Spotify' : 'Spotify Ringtone'}
+              title={lang === 'vi' ? 'Chọn nhạc Spotify & cắt đoạn làm chuông' : 'Spotify & Custom Alarm Ringtone'}
+            >
+              <Music2
+                className="w-4 h-4"
+                style={{
+                  color: notifSettings.ringtoneMode === 'custom' ? '#4ade80' : 'var(--accent)',
+                }}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNotifInitialTab('alarms');
+                setNotifModalOpen(true);
+              }}
               className="btn btn-secondary btn-icon relative"
               aria-label={lang === 'vi' ? 'Báo thức & Thông báo' : 'Alarms & Notifications'}
               title={lang === 'vi' ? 'Báo thức & Thông báo iPhone' : 'Alarms & iPhone Notifications'}
@@ -824,7 +875,65 @@ export default function App() {
       </header>
 
       {/* ==================== MAIN CONTENT STAGE ==================== */}
-      <main className="app-container flex-1 py-6 md:py-7">
+      <main className="app-container flex-1 py-4 sm:py-6 md:py-7">
+        {/* Live OTA Update Banner on iPhone (updates straight inside app without re-signing IPA!) */}
+        <AnimatePresence>
+          {availableOta && (
+            <motion.div
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="bento mb-4 p-3.5 flex items-center justify-between gap-3"
+              style={{
+                borderColor: 'rgba(169, 200, 255, 0.45)',
+                background:
+                  'linear-gradient(135deg, rgba(35, 62, 111, 0.45), rgba(18, 26, 42, 0.92))',
+              }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <RefreshCw
+                  className={`w-4 h-4 shrink-0 ${otaApplying ? 'animate-spin' : ''}`}
+                  style={{ color: 'var(--accent)' }}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold truncate">
+                    {otaApplying
+                      ? lang === 'vi'
+                        ? `Đang cập nhật trực tiếp ${otaProgress}...`
+                        : `Applying live update ${otaProgress}...`
+                      : lang === 'vi'
+                        ? `Có bản cập nhật mới (${availableOta.appVersion}) — không cần tải lại IPA!`
+                        : `New update ready (${availableOta.appVersion}) — no IPA reinstall needed!`}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={otaApplying}
+                onClick={async () => {
+                  setOtaApplying(true);
+                  try {
+                    await downloadAndApplyOtaUpdate(availableOta, (d, tot) =>
+                      setOtaProgress(`(${d}/${tot})`)
+                    );
+                  } catch {
+                    setOtaApplying(false);
+                    showToast(
+                      lang === 'vi'
+                        ? 'Tải cập nhật thất bại, hãy thử lại khi có mạng ổn định.'
+                        : 'Update download failed, please retry.',
+                      { tone: 'warning' }
+                    );
+                  }
+                }}
+                className="btn btn-primary !min-h-[32px] !px-3 !text-xs !rounded-full shrink-0"
+              >
+                {lang === 'vi' ? 'Cập nhật ngay' : 'Update'}
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <AnimatePresence mode="wait">
           {activeTab === 'timeline' && (
             <motion.div
@@ -847,13 +956,13 @@ export default function App() {
                       {t.appEyebrow}
                     </span>
                   </div>
-                  <h1 className="text-3xl sm:text-4xl md:text-[2.95rem] font-extrabold tracking-[-0.055em] leading-[1.06]">
+                  <h1 className="text-2xl sm:text-4xl md:text-[2.95rem] font-extrabold tracking-[-0.055em] leading-[1.06]">
                     {t.heroPrefix}{' '}
                     <em className="hero-em">
                       <span className="float-text">{t.heroEm}</span>
                     </em>
                   </h1>
-                  <p className="text-sm mt-2 max-w-2xl" style={{ color: 'var(--muted)' }}>
+                  <p className="hidden sm:block text-sm mt-2 max-w-2xl" style={{ color: 'var(--muted)' }}>
                     {t.heroSubtitle}
                   </p>
                 </div>
@@ -1096,9 +1205,9 @@ export default function App() {
                 </div>
               </motion.div>
 
-              {/* KURATO Filter Pills Row + Sliding Timeline / List Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5 flex-wrap">
+              {/* KURATO Filter Pills Row + Sliding Timeline / List Toggle (Single-Line Swipe Ribbon on Mobile!) */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
                   {/* Status Pills */}
                   {(
                     [
@@ -1113,7 +1222,7 @@ export default function App() {
                         key={st.id}
                         type="button"
                         onClick={() => setStatusFilter(st.id)}
-                        className="relative isolate px-3 py-1.5 rounded-full text-xs font-bold border transition-colors"
+                        className="relative isolate px-3 py-1.5 rounded-full text-xs font-bold border transition-colors shrink-0 whitespace-nowrap"
                         style={{
                           borderColor: active ? 'transparent' : 'var(--line)',
                           color: active ? 'var(--pill-active-ink)' : 'var(--muted)',
@@ -1133,13 +1242,13 @@ export default function App() {
                     );
                   })}
 
-                  <span className="h-4 w-px mx-1" style={{ background: 'var(--line)' }} />
+                  <span className="h-4 w-px mx-1 shrink-0" style={{ background: 'var(--line)' }} />
 
-                  {/* Category Filter Chips (KURATO Office visits / Medications / Labs pills) */}
+                  {/* Category Filter Chips (no duplicate "Tất cả" — uses clear "Mọi nhóm") */}
                   <button
                     type="button"
                     onClick={() => setCategoryFilter('all')}
-                    className="px-3 py-1.5 rounded-full text-xs font-bold border transition-all"
+                    className="px-3 py-1.5 rounded-full text-xs font-bold border transition-all shrink-0 whitespace-nowrap"
                     style={{
                       background:
                         categoryFilter === 'all' ? 'var(--accent-tint)' : 'var(--surface)',
@@ -1148,7 +1257,7 @@ export default function App() {
                       color: categoryFilter === 'all' ? 'var(--accent)' : 'var(--muted)',
                     }}
                   >
-                    {t.filters.all}
+                    {lang === 'vi' ? 'Mọi nhóm' : 'All groups'}
                   </button>
 
                   {(Object.keys(CATEGORY_META) as CategoryId[]).map((cid) => {
@@ -1159,7 +1268,7 @@ export default function App() {
                         key={cid}
                         type="button"
                         onClick={() => setCategoryFilter((prev) => (prev === cid ? 'all' : cid))}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-all"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-all shrink-0 whitespace-nowrap"
                         style={{
                           background: active ? meta.bg : 'var(--surface)',
                           borderColor: active ? meta.dot : 'var(--line)',
@@ -1507,6 +1616,7 @@ export default function App() {
 
       <NotificationCenterModal
         open={notifModalOpen}
+        initialTab={notifInitialTab}
         lang={lang}
         settings={notifSettings}
         permission={notifPermission}

@@ -10,7 +10,9 @@ import {
   Disc3,
   Download,
   ExternalLink,
+  Loader2,
   Music2,
+  RefreshCw,
   Smartphone,
   Volume2,
   VolumeX,
@@ -31,6 +33,12 @@ import {
   type PermissionState,
 } from '../utils/notifications';
 import { formatSecToMmSs } from '../utils/ringtoneEngine';
+import {
+  checkForOtaUpdate,
+  downloadAndApplyOtaUpdate,
+  getCurrentSemver,
+  type OtaManifest,
+} from '../utils/otaUpdater';
 import { hapticAlarm } from '../utils/haptics';
 import { KURATO_EASE, KURATO_SPRING } from './MotionPrimitives';
 import { RingtoneStudio } from './RingtoneStudio';
@@ -42,6 +50,7 @@ export const IPA_RELEASE_URL = 'https://github.com/25020616/ToDoList/releases/la
    ============================================================================ */
 interface NotificationCenterModalProps {
   open: boolean;
+  initialTab?: 'alarms' | 'ringtone';
   lang: Lang;
   settings: NotificationSettings;
   permission: PermissionState;
@@ -57,6 +66,7 @@ interface NotificationCenterModalProps {
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
   open,
+  initialTab = 'alarms',
   lang,
   settings,
   permission,
@@ -70,7 +80,41 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onPreviewAlarmOverlay,
 }) => {
   const native = isNativeApp();
-  const [modalTab, setModalTab] = useState<'alarms' | 'ringtone'>('alarms');
+  const [modalTab, setModalTab] = useState<'alarms' | 'ringtone'>(initialTab);
+  const [otaState, setOtaState] = useState<'idle' | 'checking' | 'available' | 'latest' | 'updating' | 'error'>('idle');
+  const [otaManifest, setOtaManifest] = useState<OtaManifest | null>(null);
+  const [otaProgress, setOtaProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+
+  useEffect(() => {
+    if (open) setModalTab(initialTab);
+  }, [open, initialTab]);
+
+  const handleCheckOta = async () => {
+    setOtaState('checking');
+    try {
+      const res = await checkForOtaUpdate();
+      if (res.hasUpdate && res.remoteManifest) {
+        setOtaManifest(res.remoteManifest);
+        setOtaState('available');
+      } else {
+        setOtaState('latest');
+      }
+    } catch {
+      setOtaState('error');
+    }
+  };
+
+  const handleApplyOta = async () => {
+    if (!otaManifest) return;
+    setOtaState('updating');
+    try {
+      await downloadAndApplyOtaUpdate(otaManifest, (done, total) => {
+        setOtaProgress({ done, total });
+      });
+    } catch {
+      setOtaState('error');
+    }
+  };
 
   const activeCustom =
     settings.ringtoneMode === 'custom' ? settings.customRingtone : undefined;
@@ -84,18 +128,23 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
           style={{ background: 'rgba(5, 10, 24, 0.72)', backdropFilter: 'blur(12px)' }}
         >
           <motion.div
-            initial={{ opacity: 0, y: 18, scale: 0.95 }}
+            initial={{ opacity: 0, y: 28, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            exit={{ opacity: 0, y: 24, scale: 0.98 }}
             transition={{ duration: 0.24, ease: KURATO_EASE }}
             onClick={(e) => e.stopPropagation()}
-            className="bento w-full max-w-xl p-5 md:p-6 space-y-4 max-h-[90dvh] overflow-y-auto thin-scroll"
-            style={{ borderColor: 'var(--line-strong)', boxShadow: 'var(--shadow-lg)' }}
+            className="bento w-full max-w-xl p-5 md:p-6 space-y-4 rounded-b-none sm:rounded-[20px] rounded-t-3xl max-h-[92dvh] overflow-y-auto thin-scroll"
+            style={{
+              borderColor: 'var(--line-strong)',
+              boxShadow: 'var(--shadow-lg)',
+              paddingBottom: 'calc(20px + env(safe-area-inset-bottom, 0px))',
+            }}
           >
+            <div className="sm:hidden w-10 h-1 rounded-full mx-auto -mt-1 mb-1" style={{ background: 'var(--line-strong)' }} />
             {/* Header */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -480,6 +529,79 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     {lang === 'vi' ? 'Thử màn hình reo chuông' : 'Preview alarm screen'}
                   </button>
                 </div>
+
+                {/* Live In-App OTA Updater Card (for native iPhone app — zero IPA reinstall!) */}
+                {native && (
+                  <div
+                    className="rounded-2xl p-3.5 border space-y-2.5"
+                    style={{
+                      background: 'var(--surface-raised)',
+                      borderColor:
+                        otaState === 'available'
+                          ? 'rgba(169, 200, 255, 0.45)'
+                          : 'var(--line)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-extrabold flex items-center gap-1.5">
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${otaState === 'checking' || otaState === 'updating' ? 'animate-spin' : ''}`}
+                            style={{ color: 'var(--accent)' }}
+                          />
+                          {lang === 'vi'
+                            ? `Cập nhật trực tiếp OTA (v${getCurrentSemver()})`
+                            : `Live OTA Updates (v${getCurrentSemver()})`}
+                        </div>
+                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                          {otaState === 'available' && otaManifest
+                            ? lang === 'vi'
+                              ? `Đã có bản mới (${otaManifest.appVersion})! Cập nhật thẳng vào app, không cần cài lại IPA.`
+                              : `New version (${otaManifest.appVersion}) ready! Updates live without reinstalling IPA.`
+                            : otaState === 'latest'
+                              ? lang === 'vi'
+                                ? 'App của bạn đang ở phiên bản mới nhất!'
+                                : 'Your app is already up to date!'
+                              : otaState === 'updating'
+                                ? lang === 'vi'
+                                  ? `Đang tải cập nhật (${otaProgress.done}/${otaProgress.total})...`
+                                  : `Downloading update (${otaProgress.done}/${otaProgress.total})...`
+                                : otaState === 'error'
+                                  ? lang === 'vi'
+                                    ? 'Không kiểm tra được mạng lúc này.'
+                                    : 'Unable to reach update server.'
+                                  : lang === 'vi'
+                                    ? 'Tự cập nhật UI & tính năng mới thẳng vào app từ todolist.giahuydevtrai.online.'
+                                    : 'Pulls UI & feature updates straight from todolist.giahuydevtrai.online.'}
+                        </p>
+                      </div>
+
+                      {otaState === 'available' ? (
+                        <button
+                          type="button"
+                          onClick={handleApplyOta}
+                          className="btn btn-primary !text-xs !rounded-full shrink-0"
+                        >
+                          {lang === 'vi' ? 'Cập nhật ngay' : 'Update now'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={otaState === 'checking' || otaState === 'updating'}
+                          onClick={handleCheckOta}
+                          className="btn btn-secondary !text-xs !rounded-full shrink-0"
+                        >
+                          {otaState === 'checking' || otaState === 'updating' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'vi' ? 'Kiểm tra' : 'Check'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Download iPhone .IPA Banner (shown on web) */}
                 {!native && (
