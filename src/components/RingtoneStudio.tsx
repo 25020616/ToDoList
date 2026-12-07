@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import type { CustomRingtoneMeta, Lang, NotificationSettings } from '../types';
 import {
@@ -58,7 +59,10 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [resolvedSpotifyNote, setResolvedSpotifyNote] = useState<string | null>(null);
+  const [resolvedNote, setResolvedNote] = useState<{
+    source: string;
+    title: string;
+  } | null>(null);
   const [results, setResults] = useState<MusicSearchTrack[]>([]);
 
   // Active track loaded into waveform trimmer
@@ -150,14 +154,24 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
     if (overrideQuery) setQuery(overrideQuery);
     setSearching(true);
     setSearchError(null);
-    setResolvedSpotifyNote(null);
+    setResolvedNote(null);
     try {
       const res = await searchSpotifyOrSong(q);
       setResults(res.tracks);
       if (res.spotifyResolvedTitle) {
-        setResolvedSpotifyNote(res.spotifyResolvedTitle);
+        setResolvedNote({
+          source: res.resolvedSource ?? 'Spotify',
+          title: res.spotifyResolvedTitle,
+        });
       }
-      if (res.tracks.length === 0) {
+      if (res.directAudioTrack) {
+        setSearching(false);
+        await loadTrackIntoTrimmer(res.directAudioTrack);
+        return;
+      }
+      if (res.diagnosticHint) {
+        setSearchError(res.diagnosticHint);
+      } else if (res.tracks.length === 0) {
         setSearchError(
           lang === 'vi'
             ? 'Không tìm thấy bản nghe thử khớp bài này. Thử gõ tên bài + tên ca sĩ hoặc tải file .mp3/.m4a ở tab bên cạnh!'
@@ -167,8 +181,8 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
     } catch {
       setSearchError(
         lang === 'vi'
-          ? 'Không thể kết nối tìm bài hát. Hãy kiểm tra mạng hoặc tải file nhạc từ máy.'
-          : 'Could not reach music search. Check your connection or pick a local audio file.'
+          ? 'Không thể kết nối tìm bài hát. Hãy kiểm tra kết nối mạng hoặc chọn tab "File nhạc full" để nạp file từ máy.'
+          : 'Could not reach music search. Check your internet connection or pick a local audio file.'
       );
     } finally {
       setSearching(false);
@@ -884,12 +898,27 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder={
                         lang === 'vi'
-                          ? 'Dán link Spotify (open.spotify.com/track/...) hoặc gõ tên bài...'
-                          : 'Paste Spotify track link or search song & artist...'
+                          ? 'Dán link Spotify, YouTube, Apple Music, .mp3 hoặc gõ tên bài...'
+                          : 'Paste Spotify, YouTube, Apple Music, .mp3 URL or search song...'
                       }
                       className="flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none"
                       style={{ color: 'var(--ink)' }}
                     />
+                    {query && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery('');
+                          setSearchError(null);
+                          setResolvedNote(null);
+                        }}
+                        className="w-5 h-5 rounded-full flex items-center justify-center hover:bg-[var(--surface)] shrink-0"
+                        style={{ color: 'var(--muted)' }}
+                        aria-label={lang === 'vi' ? 'Xóa link' : 'Clear'}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                   <button
                     type="submit"
@@ -932,7 +961,7 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
                   </div>
                 )}
 
-                {resolvedSpotifyNote && (
+                {resolvedNote && (
                   <div
                     className="text-[11px] font-bold px-3 py-1.5 rounded-xl flex items-center gap-2"
                     style={{ background: 'rgba(29,185,84,0.14)', color: '#4ade80' }}
@@ -940,8 +969,8 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {lang === 'vi'
-                        ? `Đã nhận diện link Spotify: "${resolvedSpotifyNote}" — chọn bản dưới để cắt xx:xx - xx:xx!`
-                        : `Resolved Spotify track: "${resolvedSpotifyNote}" — pick below to trim xx:xx - xx:xx!`}
+                        ? `Đã nhận diện từ ${resolvedNote.source}: "${resolvedNote.title}" — bấm "Cắt đoạn" bên dưới để chọn mốc xx:xx - xx:xx!`
+                        : `Resolved from ${resolvedNote.source}: "${resolvedNote.title}" — tap Trim below to slice xx:xx - xx:xx!`}
                     </span>
                   </div>
                 )}
@@ -981,7 +1010,24 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
                             </span>
                           )}
                           <div className="min-w-0">
-                            <div className="text-xs font-extrabold truncate">{track.title}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-extrabold truncate">{track.title}</span>
+                              {track.sourceLabel && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0"
+                                  style={{
+                                    background:
+                                      track.sourceLabel === 'Spotify'
+                                        ? 'rgba(29,185,84,0.2)'
+                                        : 'var(--subtle)',
+                                    color:
+                                      track.sourceLabel === 'Spotify' ? '#4ade80' : 'var(--muted)',
+                                  }}
+                                >
+                                  {track.sourceLabel}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
                               {track.artist}
                             </div>
@@ -1017,8 +1063,8 @@ export const RingtoneStudio: React.FC<RingtoneStudioProps> = ({
 
                 <p className="text-[11px] leading-relaxed" style={{ color: 'var(--quiet)' }}>
                   {lang === 'vi'
-                    ? 'Lưu ý: Link Spotify / tìm bài sử dụng đoạn preview 30s chính thức (do Spotify bảo vệ DRM bản full). Nếu muốn cắt bất kỳ mốc xx:xx - xx:xx nào trong cả bài (VD 01:25 - 01:50), chọn tab "File nhạc full" để nạp file .mp3/.m4a từ iPhone.'
-                    : 'Note: Spotify links & song search use official 30s previews (Spotify encrypts full streams with DRM). To trim any arbitrary xx:xx - xx:xx from a full song (e.g. 01:25 - 01:50), pick a local .mp3/.m4a in the "Full local audio" tab.'}
+                    ? 'Hỗ trợ dán link Spotify (/track/, spotify.link trên iPhone), YouTube / YT Music, Apple Music, SoundCloud, link file .mp3/.m4a trực tiếp hoặc gõ tên bài hát. Muốn cắt bất kỳ mốc xx:xx nào trong cả bài full (VD 01:25 - 01:50), chọn tab "File nhạc full".'
+                    : 'Supports Spotify (/track/, spotify.link on iPhone), YouTube / YT Music, Apple Music, SoundCloud, direct .mp3/.m4a URLs, or song search. To trim any arbitrary timestamp from a full song, use "Full local audio file".'}
                 </p>
               </div>
             ) : (
