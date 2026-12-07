@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Coffee,
   CopyPlus,
   ExternalLink,
   Flame,
@@ -32,9 +33,11 @@ import type {
   CategoryId,
   FocusSession,
   HabitItem,
+  IntervalAlarmConfig,
   Lang,
   NotificationSettings,
   RingingAlarm,
+  RingingIntervalAlarm,
   ScheduleSnapshot,
   TabId,
   TaskItem,
@@ -76,6 +79,12 @@ import {
 } from './utils/notifications';
 import { hapticLight, hapticSuccess } from './utils/haptics';
 import {
+  formatCountdownMmSs,
+  isWithinActiveHours,
+  loadIntervalAlarm,
+  saveIntervalAlarm,
+} from './utils/intervalAlarm';
+import {
   checkForOtaUpdate,
   downloadAndApplyOtaUpdate,
   type OtaManifest,
@@ -96,7 +105,12 @@ import {
   AlarmRingingOverlay,
   IPA_RELEASE_URL,
   NotificationCenterModal,
+  type NotifModalTab,
 } from './components/AlarmNotificationUI';
+import {
+  IntervalAlarmRingingOverlay,
+  IntervalLiveBar,
+} from './components/IntervalAlarmPanel';
 
 const THEME_KEY = 'giahuy_todolist_theme';
 const LANG_KEY = 'giahuy_todolist_lang';
@@ -139,7 +153,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastAction | null>(null);
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
-  const [notifInitialTab, setNotifInitialTab] = useState<'alarms' | 'ringtone'>('alarms');
+  const [notifInitialTab, setNotifInitialTab] = useState<NotifModalTab>('alarms');
   const [availableOta, setAvailableOta] = useState<OtaManifest | null>(null);
   const [otaApplying, setOtaApplying] = useState(false);
   const [otaProgress, setOtaProgress] = useState('');
@@ -147,7 +161,11 @@ export default function App() {
   const [notifPermission, setNotifPermission] = useState<PermissionState>('prompt');
   const [scheduledNotifCount, setScheduledNotifCount] = useState(0);
   const [ringingAlarm, setRingingAlarm] = useState<RingingAlarm | null>(null);
+  const [intervalConfig, setIntervalConfig] = useState<IntervalAlarmConfig>(loadIntervalAlarm);
+  const [intervalRemainingSec, setIntervalRemainingSec] = useState(0);
+  const [ringingInterval, setRingingInterval] = useState<RingingIntervalAlarm | null>(null);
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
+  const firedIntervalEndsAtRef = useRef<number>(0);
   const [liveClock, setLiveClock] = useState(() => {
     const d = new Date();
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -209,19 +227,157 @@ export default function App() {
     };
   }, []);
 
-  // Automatically sync all upcoming task alarms with iOS UNUserNotificationCenter
+  // Automatically sync all upcoming task alarms & interval break cycles with iOS UNUserNotificationCenter
   useEffect(() => {
     saveNotifSettings(notifSettings);
+    saveIntervalAlarm(intervalConfig);
     if (!isNativeApp()) return;
-    syncTaskNotifications(store.snapshot.tasks, notifSettings, lang).then(setScheduledNotifCount);
-  }, [store.snapshot.tasks, notifSettings, lang]);
+    syncTaskNotifications(store.snapshot.tasks, notifSettings, lang, intervalConfig).then(
+      setScheduledNotifCount
+    );
+  }, [store.snapshot.tasks, notifSettings, intervalConfig, lang]);
 
-  // Listen for iPhone Lock Screen Notification Quick Actions (Complete / Snooze +5m / Tap)
+  // Helper to start/advance Sit-Stand Interval phase cleanly
+  const startIntervalPhase = useCallback(
+    (phase: 'work' | 'break', customMinutes?: number, incrementCycle = false) => {
+      setIntervalConfig((prev) => {
+        const mins =
+          customMinutes ?? (phase === 'work' ? prev.workMinutes : prev.breakMinutes);
+        const now = Date.now();
+        const endsAt = now + Math.max(1, mins) * 60 * 1000;
+        const next: IntervalAlarmConfig = {
+          ...prev,
+          enabled: true,
+          phase,
+          phaseStartedAt: now,
+          phaseEndsAt: endsAt,
+          cyclesCompleted: incrementCycle ? prev.cyclesCompleted + 1 : prev.cyclesCompleted,
+        };
+        saveIntervalAlarm(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  // Live 1-second countdown & exact phase-end trigger for Sit-Stand Interval Alarm
+  useEffect(() => {
+    if (!intervalConfig.enabled || intervalConfig.phase === 'idle' || !intervalConfig.phaseEndsAt) {
+      setIntervalRemainingSec(0);
+      return;
+    }
+
+    const tick = () => {
+      const now = Date.now();
+      const endsAt = intervalConfig.phaseEndsAt!;
+      const remSec = Math.max(0, Math.ceil((endsAt - now) / 1000));
+      setIntervalRemainingSec(remSec);
+
+      if (now >= endsAt && firedIntervalEndsAtRef.current !== endsAt) {
+        firedIntervalEndsAtRef.current = endsAt;
+        const finishedPhase = intervalConfig.phase === 'break' ? 'break' : 'work';
+
+        // If user left the app closed for > 1 full cycle during autoLoop, catch up cleanly without stale alarm
+        const overdueMs = now - endsAt;
+        if (overdueMs > 120_000 && intervalConfig.autoLoop) {
+          const workMs = Math.max(1, intervalConfig.workMinutes) * 60 * 1000;
+          const breakMs = Math.max(1, intervalConfig.breakMinutes) * 60 * 1000;
+          let cursor = endsAt;
+          let phaseCursor: 'work' | 'break' = finishedPhase;
+          let addedCycles = 0;
+          let guard = 0;
+          while (cursor <= now && guard < 200) {
+            if (phaseCursor === 'break') addedCycles += 1;
+            phaseCursor = phaseCursor === 'work' ? 'break' : 'work';
+            cursor += phaseCursor === 'work' ? workMs : breakMs;
+            guard += 1;
+          }
+          setIntervalConfig((prev) => ({
+            ...prev,
+            phase: phaseCursor,
+            phaseStartedAt: cursor - (phaseCursor === 'work' ? workMs : breakMs),
+            phaseEndsAt: cursor,
+            cyclesCompleted: prev.cyclesCompleted + addedCycles,
+          }));
+          return;
+        }
+
+        const withinHours = isWithinActiveHours(
+          new Date(now),
+          intervalConfig.activeHoursOnly,
+          intervalConfig.activeStartHour,
+          intervalConfig.activeEndHour
+        );
+
+        if (withinHours) {
+          setRingingInterval({
+            finishedPhase,
+            workMinutes: intervalConfig.workMinutes,
+            breakMinutes: intervalConfig.breakMinutes,
+            label: intervalConfig.label,
+            triggeredAt: now,
+          });
+          if (!isNativeApp()) {
+            fireWebNotification(
+              finishedPhase === 'work'
+                ? lang === 'vi'
+                  ? `🧘 Đã ngồi ${intervalConfig.workMinutes} phút! Đứng dậy nghỉ ${intervalConfig.breakMinutes}p`
+                  : `🧘 ${intervalConfig.workMinutes}m up! Stand & break ${intervalConfig.breakMinutes}m`
+                : lang === 'vi'
+                  ? `💻 Hết ${intervalConfig.breakMinutes} phút nghỉ! Ngồi tiếp nhé`
+                  : `💻 Break over! Resume ${intervalConfig.workMinutes}m focus`,
+              finishedPhase === 'work'
+                ? intervalConfig.label
+                : lang === 'vi'
+                  ? `Bắt đầu vòng mới ${intervalConfig.workMinutes} phút.`
+                  : `Ready for your next ${intervalConfig.workMinutes}-minute block.`
+            );
+          }
+        } else if (intervalConfig.autoLoop) {
+          // Quiet hours: advance silently without waking user
+          startIntervalPhase(finishedPhase === 'work' ? 'break' : 'work', undefined, finishedPhase === 'break');
+        }
+      }
+    };
+
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [intervalConfig, lang, startIntervalPhase]);
+
+  // Listen for iPhone Lock Screen Notification Quick Actions (Task Complete/Snooze & Interval Next/Extend)
   useEffect(() => {
     if (!isNativeApp()) return;
     const handlePromise = LocalNotifications.addListener(
       'localNotificationActionPerformed',
       (event) => {
+        const kind = event.notification.extra?.kind as string | undefined;
+
+        if (kind === 'interval') {
+          const finishedPhase =
+            (event.notification.extra?.finishedPhase as 'work' | 'break' | undefined) ?? 'work';
+          if (event.actionId === 'interval_delay_5m') {
+            startIntervalPhase(finishedPhase, 5);
+            setRingingInterval(null);
+          } else if (event.actionId === 'interval_next') {
+            startIntervalPhase(
+              finishedPhase === 'work' ? 'break' : 'work',
+              undefined,
+              finishedPhase === 'break'
+            );
+            setRingingInterval(null);
+          } else {
+            setRingingInterval({
+              finishedPhase,
+              workMinutes: intervalConfig.workMinutes,
+              breakMinutes: intervalConfig.breakMinutes,
+              label: intervalConfig.label,
+              triggeredAt: Date.now(),
+            });
+          }
+          return;
+        }
+
         const taskId = event.notification.extra?.taskId as string | undefined;
         if (!taskId) return;
         const target = store.snapshot.tasks.find((item) => item.id === taskId);
@@ -239,7 +395,7 @@ export default function App() {
         } else {
           setSelectedDate(target.date);
           setActiveTab('timeline');
-          if (!target.done && event.notification.extra?.kind !== 'lead') {
+          if (!target.done && kind !== 'lead') {
             setRingingAlarm({ task: target, triggeredAt: Date.now() });
           }
         }
@@ -249,7 +405,7 @@ export default function App() {
     return () => {
       handlePromise.then((h) => h.remove()).catch(() => {});
     };
-  }, [store, notifSettings, lang]);
+  }, [store, notifSettings, intervalConfig, lang, startIntervalPhase]);
 
   // Foreground exact-minute Alarm Trigger Loop (works on BOTH iPhone when open & Web!)
   useEffect(() => {
@@ -494,7 +650,12 @@ export default function App() {
       setNotifSettings(next);
       saveNotifSettings(next);
       hapticSuccess();
-      const count = await syncTaskNotifications(store.snapshot.tasks, next, lang);
+      const count = await syncTaskNotifications(
+        store.snapshot.tasks,
+        next,
+        lang,
+        intervalConfig
+      );
       setScheduledNotifCount(count);
       showToast(
         lang === 'vi'
@@ -969,6 +1130,31 @@ export default function App() {
 
                 {/* QOL Quick Actions */}
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifInitialTab('interval');
+                      setNotifModalOpen(true);
+                    }}
+                    className="btn btn-secondary !text-xs !rounded-full"
+                    style={
+                      intervalConfig.enabled && intervalConfig.phase !== 'idle'
+                        ? {
+                            borderColor: 'rgba(74, 222, 128, 0.45)',
+                            background: 'var(--emerald-bg)',
+                            color: 'var(--emerald)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <Coffee className="w-3.5 h-3.5" style={{ color: 'var(--emerald)' }} />
+                    {intervalConfig.enabled && intervalConfig.phase !== 'idle'
+                      ? `${intervalConfig.phase === 'break' ? (lang === 'vi' ? 'Đang nghỉ' : 'Break') : lang === 'vi' ? 'Nhắc nghỉ' : 'Focus'} · ${formatCountdownMmSs(intervalRemainingSec)}`
+                      : lang === 'vi'
+                        ? `Nhắc nghỉ mỗi ${intervalConfig.workMinutes}p`
+                        : `Break every ${intervalConfig.workMinutes}m`}
+                  </button>
+
                   {overduePastCount > 0 && (
                     <button
                       type="button"
@@ -1319,6 +1505,42 @@ export default function App() {
                 </div>
               </div>
 
+              {/* LIVE SIT-STAND INTERVAL BREAK BAR (visible whenever interval alarm is active) */}
+              <IntervalLiveBar
+                lang={lang}
+                config={intervalConfig}
+                remainingSec={intervalRemainingSec}
+                onOpenSettings={() => {
+                  setNotifInitialTab('interval');
+                  setNotifModalOpen(true);
+                }}
+                onSwitchPhaseNow={() => {
+                  const nextPhase = intervalConfig.phase === 'break' ? 'work' : 'break';
+                  startIntervalPhase(nextPhase, undefined, intervalConfig.phase === 'break');
+                  showToast(
+                    nextPhase === 'break'
+                      ? lang === 'vi'
+                        ? `Bắt đầu nghỉ đứng dậy ${intervalConfig.breakMinutes} phút!`
+                        : `Started ${intervalConfig.breakMinutes}m break!`
+                      : lang === 'vi'
+                        ? `Quay lại ngồi tập trung ${intervalConfig.workMinutes} phút!`
+                        : `Resumed ${intervalConfig.workMinutes}m focus!`
+                  );
+                }}
+                onStopCycle={() => {
+                  setIntervalConfig((prev) => ({
+                    ...prev,
+                    enabled: false,
+                    phase: 'idle',
+                    phaseStartedAt: undefined,
+                    phaseEndsAt: undefined,
+                  }));
+                  showToast(
+                    lang === 'vi' ? 'Đã tắt chu kỳ nhắc nghỉ định kỳ.' : 'Stopped interval break alarm.'
+                  );
+                }}
+              />
+
               {/* MAIN BRANCHED DAILY TIMELINE CANVAS */}
               <BranchedTimeline
                 selectedDate={selectedDate}
@@ -1631,6 +1853,63 @@ export default function App() {
         settings={notifSettings}
         permission={notifPermission}
         scheduledCount={scheduledNotifCount}
+        intervalConfig={intervalConfig}
+        intervalRemainingSec={intervalRemainingSec}
+        onUpdateIntervalConfig={(patch) => {
+          setIntervalConfig((prev) => {
+            const next = { ...prev, ...patch };
+            // If currently running & user adjusted duration of active phase, recalculate end cleanly
+            if (next.enabled && next.phase !== 'idle' && next.phaseStartedAt) {
+              if (
+                (next.phase === 'work' && patch.workMinutes !== undefined) ||
+                (next.phase === 'break' && patch.breakMinutes !== undefined)
+              ) {
+                const mins = next.phase === 'work' ? next.workMinutes : next.breakMinutes;
+                next.phaseStartedAt = Date.now();
+                next.phaseEndsAt = Date.now() + mins * 60 * 1000;
+              }
+            }
+            return next;
+          });
+        }}
+        onStartIntervalCycle={async () => {
+          if (notifPermission !== 'granted') {
+            const perm = await requestNotificationPermission();
+            setNotifPermission(perm);
+          }
+          startIntervalPhase('work');
+          hapticSuccess();
+          showToast(
+            lang === 'vi'
+              ? `Đã bật nhắc nghỉ: cứ ${intervalConfig.workMinutes}p sẽ báo thức đứng dậy ${intervalConfig.breakMinutes}p!`
+              : `Interval alarm on: every ${intervalConfig.workMinutes}m → ${intervalConfig.breakMinutes}m break!`
+          );
+        }}
+        onSwitchIntervalPhase={() => {
+          const nextPhase = intervalConfig.phase === 'break' ? 'work' : 'break';
+          startIntervalPhase(nextPhase, undefined, intervalConfig.phase === 'break');
+        }}
+        onStopIntervalCycle={() => {
+          setIntervalConfig((prev) => ({
+            ...prev,
+            enabled: false,
+            phase: 'idle',
+            phaseStartedAt: undefined,
+            phaseEndsAt: undefined,
+          }));
+          showToast(
+            lang === 'vi' ? 'Đã dừng chu kỳ nhắc nghỉ định kỳ.' : 'Stopped interval break cycle.'
+          );
+        }}
+        onPreviewIntervalAlarm={() => {
+          setRingingInterval({
+            finishedPhase: 'work',
+            workMinutes: intervalConfig.workMinutes,
+            breakMinutes: intervalConfig.breakMinutes,
+            label: intervalConfig.label,
+            triggeredAt: Date.now(),
+          });
+        }}
         onClose={() => setNotifModalOpen(false)}
         onRequestPermission={handleRequestNotifications}
         onChangeSettings={(next) => {
@@ -1741,6 +2020,51 @@ export default function App() {
           );
         }}
         onDismiss={() => setRingingAlarm(null)}
+      />
+
+      <IntervalAlarmRingingOverlay
+        ringing={ringingInterval}
+        settings={notifSettings}
+        lang={lang}
+        onStartNextPhase={(finishedPhase) => {
+          const nextPhase = finishedPhase === 'work' ? 'break' : 'work';
+          startIntervalPhase(nextPhase, undefined, finishedPhase === 'break');
+          hapticSuccess();
+          setRingingInterval(null);
+          showToast(
+            nextPhase === 'break'
+              ? lang === 'vi'
+                ? `Đứng dậy nghỉ ${intervalConfig.breakMinutes} phút nhé! Hết giờ sẽ báo ngồi tiếp.`
+                : `Enjoy your ${intervalConfig.breakMinutes}m break!`
+              : lang === 'vi'
+                ? `Bắt đầu vòng mới ${intervalConfig.workMinutes} phút!`
+                : `Started next ${intervalConfig.workMinutes}m cycle!`
+          );
+        }}
+        onExtendMinutes={(mins) => {
+          const phase = ringingInterval?.finishedPhase ?? 'work';
+          startIntervalPhase(phase, mins);
+          hapticLight();
+          setRingingInterval(null);
+          showToast(
+            lang === 'vi'
+              ? `Đã gia hạn thêm +${mins} phút.`
+              : `Extended by +${mins} minutes.`
+          );
+        }}
+        onStopLoop={() => {
+          setIntervalConfig((prev) => ({
+            ...prev,
+            enabled: false,
+            phase: 'idle',
+            phaseStartedAt: undefined,
+            phaseEndsAt: undefined,
+          }));
+          setRingingInterval(null);
+          showToast(
+            lang === 'vi' ? 'Đã tắt chu kỳ nhắc nghỉ.' : 'Interval break cycle stopped.'
+          );
+        }}
       />
 
       <UndoToast toast={toast} onDismiss={() => setToast(null)} />

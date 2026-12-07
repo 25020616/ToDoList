@@ -7,6 +7,7 @@ import {
   BellRing,
   Check,
   ChevronRight,
+  Coffee,
   Disc3,
   Download,
   ExternalLink,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   CustomRingtoneMeta,
+  IntervalAlarmConfig,
   Lang,
   NotificationSettings,
   RingingAlarm,
@@ -42,6 +44,9 @@ import {
 import { hapticAlarm } from '../utils/haptics';
 import { KURATO_EASE, KURATO_SPRING } from './MotionPrimitives';
 import { RingtoneStudio } from './RingtoneStudio';
+import { IntervalAlarmPanel } from './IntervalAlarmPanel';
+
+export type NotifModalTab = 'alarms' | 'interval' | 'ringtone';
 
 export const IPA_RELEASE_URL = 'https://github.com/25020616/ToDoList/releases/latest';
 
@@ -50,11 +55,18 @@ export const IPA_RELEASE_URL = 'https://github.com/25020616/ToDoList/releases/la
    ============================================================================ */
 interface NotificationCenterModalProps {
   open: boolean;
-  initialTab?: 'alarms' | 'ringtone';
+  initialTab?: NotifModalTab;
   lang: Lang;
   settings: NotificationSettings;
   permission: PermissionState;
   scheduledCount: number;
+  intervalConfig: IntervalAlarmConfig;
+  intervalRemainingSec: number;
+  onUpdateIntervalConfig: (patch: Partial<IntervalAlarmConfig>) => void;
+  onStartIntervalCycle: () => void;
+  onSwitchIntervalPhase: () => void;
+  onStopIntervalCycle: () => void;
+  onPreviewIntervalAlarm: () => void;
   onClose: () => void;
   onRequestPermission: () => Promise<void>;
   onChangeSettings: (next: NotificationSettings) => void;
@@ -71,6 +83,13 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   settings,
   permission,
   scheduledCount,
+  intervalConfig,
+  intervalRemainingSec,
+  onUpdateIntervalConfig,
+  onStartIntervalCycle,
+  onSwitchIntervalPhase,
+  onStopIntervalCycle,
+  onPreviewIntervalAlarm,
   onClose,
   onRequestPermission,
   onChangeSettings,
@@ -80,7 +99,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onPreviewAlarmOverlay,
 }) => {
   const native = isNativeApp();
-  const [modalTab, setModalTab] = useState<'alarms' | 'ringtone'>(initialTab);
+  const [modalTab, setModalTab] = useState<NotifModalTab>(initialTab);
   const [otaState, setOtaState] = useState<'idle' | 'checking' | 'available' | 'latest' | 'updating' | 'error'>('idle');
   const [otaManifest, setOtaManifest] = useState<OtaManifest | null>(null);
   const [otaProgress, setOtaProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
@@ -182,9 +201,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               </button>
             </div>
 
-            {/* 2-Tab KURATO Sliding Switcher: Alarm Settings vs Spotify Ringtone Studio */}
+            {/* 3-Tab KURATO Sliding Switcher: Schedule Alarms | Interval Break Xm | Spotify Ringtone */}
             <div
-              className="grid grid-cols-2 p-1 rounded-full border"
+              className="grid grid-cols-3 p-1 rounded-full border"
               style={{ background: 'var(--subtle)', borderColor: 'var(--line)' }}
             >
               {(
@@ -192,12 +211,20 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   {
                     id: 'alarms',
                     icon: BellRing,
-                    label: lang === 'vi' ? 'Cài đặt báo thức' : 'Alarm settings',
+                    label: lang === 'vi' ? 'Báo thức' : 'Alarms',
+                  },
+                  {
+                    id: 'interval',
+                    icon: Coffee,
+                    label:
+                      lang === 'vi'
+                        ? `Nhắc nghỉ ${intervalConfig.workMinutes}p`
+                        : `Every ${intervalConfig.workMinutes}m`,
                   },
                   {
                     id: 'ringtone',
                     icon: Music2,
-                    label: lang === 'vi' ? 'Nhạc chuông Spotify' : 'Spotify ringtone',
+                    label: lang === 'vi' ? 'Nhạc Spotify' : 'Ringtone',
                   },
                 ] as const
               ).map((tab) => {
@@ -208,7 +235,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     key={tab.id}
                     type="button"
                     onClick={() => setModalTab(tab.id)}
-                    className="relative isolate flex items-center justify-center gap-1.5 py-2 px-3 rounded-full text-xs font-extrabold transition-colors"
+                    className="relative isolate flex items-center justify-center gap-1 py-2 px-2 rounded-full text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap"
                     style={{ color: active ? 'var(--pill-active-ink)' : 'var(--muted)' }}
                   >
                     {active && (
@@ -220,17 +247,19 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       />
                     )}
                     <Icon
-                      className="w-3.5 h-3.5"
+                      className="w-3.5 h-3.5 shrink-0"
                       style={{
                         color:
                           tab.id === 'ringtone' && active
                             ? '#4ade80'
-                            : active
-                              ? '#a9c8ff'
-                              : undefined,
+                            : tab.id === 'interval' && (active || (intervalConfig.enabled && intervalConfig.phase !== 'idle'))
+                              ? 'var(--emerald)'
+                              : active
+                                ? '#a9c8ff'
+                                : undefined,
                       }}
                     />
-                    <span>{tab.label}</span>
+                    <span className="truncate">{tab.label}</span>
                   </button>
                 );
               })}
@@ -242,6 +271,20 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 settings={settings}
                 onApplyCustomRingtone={onApplyCustomRingtone}
                 onResetToBuiltin={onResetRingtoneToBuiltin}
+              />
+            ) : modalTab === 'interval' ? (
+              <IntervalAlarmPanel
+                lang={lang}
+                config={intervalConfig}
+                remainingSec={intervalRemainingSec}
+                onUpdateConfig={onUpdateIntervalConfig}
+                onStartCycle={onStartIntervalCycle}
+                onSwitchPhaseNow={onSwitchIntervalPhase}
+                onStopCycle={onStopIntervalCycle}
+                onPreviewBreakRing={() => {
+                  onClose();
+                  onPreviewIntervalAlarm();
+                }}
               />
             ) : (
               <div className="space-y-4">
@@ -328,6 +371,52 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     </button>
                   )}
                 </div>
+
+                {/* Quick Shortcut to Interval Break Alarm */}
+                <button
+                  type="button"
+                  onClick={() => setModalTab('interval')}
+                  className="w-full rounded-2xl p-3.5 border flex items-center justify-between gap-3 text-left transition-colors hover:border-[var(--emerald)]"
+                  style={{
+                    background:
+                      intervalConfig.enabled && intervalConfig.phase !== 'idle'
+                        ? 'var(--emerald-bg)'
+                        : 'var(--surface-raised)',
+                    borderColor:
+                      intervalConfig.enabled && intervalConfig.phase !== 'idle'
+                        ? 'rgba(74, 222, 128, 0.4)'
+                        : 'var(--line)',
+                  }}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                      style={{
+                        background: 'var(--emerald-bg)',
+                        color: 'var(--emerald)',
+                      }}
+                    >
+                      <Coffee className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold truncate">
+                        {lang === 'vi'
+                          ? `Báo thức nhắc nghỉ mỗi ${intervalConfig.workMinutes} phút (nghỉ ${intervalConfig.breakMinutes}p)`
+                          : `Sit-Stand break alarm every ${intervalConfig.workMinutes}m (${intervalConfig.breakMinutes}m rest)`}
+                      </div>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
+                        {intervalConfig.enabled && intervalConfig.phase !== 'idle'
+                          ? lang === 'vi'
+                            ? `Đang chạy · chạm để chỉnh X phút hoặc tạm dừng`
+                            : `Active · tap to adjust interval or pause`
+                          : lang === 'vi'
+                            ? 'Ngồi lâu báo thức đứng dậy 5p rồi ngồi tiếp · Nhấn để bật'
+                            : 'Reminds you to stand up, rest & resume · Tap to start'}
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--muted)' }} />
+                </button>
 
                 {/* Quick Shortcut to Spotify Ringtone Studio */}
                 <button

@@ -55,6 +55,29 @@ export interface RingingAlarm {
   triggeredAt: number;
 }
 
+export interface IntervalAlarmConfig {
+  enabled: boolean;
+  workMinutes: number;
+  breakMinutes: number;
+  autoLoop: boolean;
+  label: string;
+  activeHoursOnly: boolean;
+  activeStartHour: number;
+  activeEndHour: number;
+  phase: 'idle' | 'work' | 'break';
+  phaseStartedAt?: number;
+  phaseEndsAt?: number;
+  cyclesCompleted: number;
+}
+
+export interface RingingIntervalAlarm {
+  finishedPhase: 'work' | 'break';
+  workMinutes: number;
+  breakMinutes: number;
+  label: string;
+  triggeredAt: number;
+}
+
 export interface HabitItem {
   id: string;
   title: string;

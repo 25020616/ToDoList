@@ -4,7 +4,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const BUILD_STAMP = new Date()
   .toISOString()
   .replace(/[-:T.Z]/g, '')
