@@ -8,7 +8,7 @@ export const DEFAULT_INTERVAL_ALARM: IntervalAlarmConfig = {
   breakMinutes: 5,
   autoLoop: true,
   label: 'Đứng dậy đi lại, giãn cơ & uống nước',
-  activeHoursOnly: true,
+  activeHoursOnly: false,
   activeStartHour: 7,
   activeEndHour: 23,
   phase: 'idle',
@@ -35,7 +35,7 @@ export function loadIntervalAlarm(): IntervalAlarmConfig {
         typeof parsed.label === 'string' && parsed.label.trim()
           ? parsed.label
           : DEFAULT_INTERVAL_ALARM.label,
-      activeHoursOnly: parsed.activeHoursOnly !== false,
+      activeHoursOnly: parsed.activeHoursOnly === true,
       activeStartHour:
         typeof parsed.activeStartHour === 'number'
           ? Math.max(0, Math.min(23, parsed.activeStartHour))

@@ -60,6 +60,7 @@ interface NotificationCenterModalProps {
   settings: NotificationSettings;
   permission: PermissionState;
   scheduledCount: number;
+  scheduledIntervalCount: number;
   intervalConfig: IntervalAlarmConfig;
   intervalRemainingSec: number;
   onUpdateIntervalConfig: (patch: Partial<IntervalAlarmConfig>) => void;
@@ -67,6 +68,7 @@ interface NotificationCenterModalProps {
   onSwitchIntervalPhase: () => void;
   onStopIntervalCycle: () => void;
   onPreviewIntervalAlarm: () => void;
+  onTestBackgroundBreak: () => Promise<void>;
   onClose: () => void;
   onRequestPermission: () => Promise<void>;
   onChangeSettings: (next: NotificationSettings) => void;
@@ -83,6 +85,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   settings,
   permission,
   scheduledCount,
+  scheduledIntervalCount,
   intervalConfig,
   intervalRemainingSec,
   onUpdateIntervalConfig,
@@ -90,6 +93,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onSwitchIntervalPhase,
   onStopIntervalCycle,
   onPreviewIntervalAlarm,
+  onTestBackgroundBreak,
   onClose,
   onRequestPermission,
   onChangeSettings,
@@ -218,7 +222,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     icon: Coffee,
                     label:
                       lang === 'vi'
-                        ? `Nhắc nghỉ ${intervalConfig.workMinutes}p`
+                        ? `Nghỉ ${intervalConfig.workMinutes}p`
                         : `Every ${intervalConfig.workMinutes}m`,
                   },
                   {
@@ -277,6 +281,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 lang={lang}
                 config={intervalConfig}
                 remainingSec={intervalRemainingSec}
+                permission={permission}
+                scheduledIntervalCount={scheduledIntervalCount}
+                onRequestPermission={onRequestPermission}
+                onTestBackgroundAlert={onTestBackgroundBreak}
                 onUpdateConfig={onUpdateIntervalConfig}
                 onStartCycle={onStartIntervalCycle}
                 onSwitchPhaseNow={onSwitchIntervalPhase}

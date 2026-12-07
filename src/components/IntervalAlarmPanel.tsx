@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlarmClock,
+  AlertTriangle,
+  BellRing,
+  CheckCircle2,
   Coffee,
   Laptop,
   Play,
   Repeat,
   RotateCcw,
+  Send,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -20,8 +24,13 @@ import type {
   NotificationSettings,
   RingingIntervalAlarm,
 } from '../types';
-import { formatCountdownMmSs } from '../utils/intervalAlarm';
-import { startInAppAlarmSound } from '../utils/notifications';
+import { formatCountdownMmSs, isWithinActiveHours } from '../utils/intervalAlarm';
+import {
+  isNativeApp,
+  startInAppAlarmSound,
+  type PermissionState,
+} from '../utils/notifications';
+import { isIosSafariBrowserTab, unlockAlarmAudio } from '../utils/backgroundTimer';
 import { hapticAlarm, hapticLight } from '../utils/haptics';
 import { KURATO_EASE, KURATO_SPRING } from './MotionPrimitives';
 
@@ -47,6 +56,10 @@ interface IntervalAlarmPanelProps {
   lang: Lang;
   config: IntervalAlarmConfig;
   remainingSec: number;
+  permission: PermissionState;
+  scheduledIntervalCount: number;
+  onRequestPermission: () => Promise<void>;
+  onTestBackgroundAlert: () => Promise<void>;
   onUpdateConfig: (patch: Partial<IntervalAlarmConfig>) => void;
   onStartCycle: () => void;
   onSwitchPhaseNow: () => void;
@@ -58,6 +71,10 @@ export const IntervalAlarmPanel: React.FC<IntervalAlarmPanelProps> = ({
   lang,
   config,
   remainingSec,
+  permission,
+  scheduledIntervalCount,
+  onRequestPermission,
+  onTestBackgroundAlert,
   onUpdateConfig,
   onStartCycle,
   onSwitchPhaseNow,
@@ -66,6 +83,7 @@ export const IntervalAlarmPanel: React.FC<IntervalAlarmPanelProps> = ({
 }) => {
   const [workDraft, setWorkDraft] = useState(String(config.workMinutes));
   const [breakDraft, setBreakDraft] = useState(String(config.breakMinutes));
+  const [testCountdown, setTestCountdown] = useState<number>(0);
 
   useEffect(() => {
     setWorkDraft(String(config.workMinutes));
@@ -75,12 +93,33 @@ export const IntervalAlarmPanel: React.FC<IntervalAlarmPanelProps> = ({
     setBreakDraft(String(config.breakMinutes));
   }, [config.breakMinutes]);
 
+  useEffect(() => {
+    if (testCountdown <= 0) return;
+    const t = window.setTimeout(() => setTestCountdown((prev) => Math.max(0, prev - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [testCountdown]);
+
+  const native = isNativeApp();
+  const iosSafariTab = !native && isIosSafariBrowserTab();
   const isRunning = config.enabled && config.phase !== 'idle';
   const isBreak = config.phase === 'break';
   const totalPhaseSec = (isBreak ? config.breakMinutes : config.workMinutes) * 60;
   const progressPct = isRunning
     ? Math.min(100, Math.max(0, ((totalPhaseSec - remainingSec) / Math.max(1, totalPhaseSec)) * 100))
     : 0;
+  const nextTriggerDate = new Date(
+    isRunning && config.phaseEndsAt
+      ? config.phaseEndsAt
+      : Date.now() + Math.max(1, config.workMinutes) * 60 * 1000
+  );
+  const blockedByQuietHours =
+    config.activeHoursOnly &&
+    !isWithinActiveHours(
+      nextTriggerDate,
+      config.activeHoursOnly,
+      config.activeStartHour,
+      config.activeEndHour
+    );
 
   const suggestions = lang === 'vi' ? LABEL_SUGGESTIONS_VI : LABEL_SUGGESTIONS_EN;
 
@@ -242,6 +281,114 @@ export const IntervalAlarmPanel: React.FC<IntervalAlarmPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Out-of-app Background Notification Health Banner */}
+      {permission !== 'granted' ? (
+        <div
+          className="rounded-2xl p-3 border flex items-center justify-between gap-2.5 flex-wrap"
+          style={{
+            background: permission === 'denied' ? 'var(--rose-bg)' : 'var(--amber-bg)',
+            borderColor: permission === 'denied' ? 'rgba(251, 113, 133, 0.35)' : 'rgba(251, 191, 36, 0.35)',
+          }}
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle
+              className="w-4 h-4 shrink-0 mt-0.5"
+              style={{ color: permission === 'denied' ? 'var(--rose)' : 'var(--amber)' }}
+            />
+            <div className="text-[11px] leading-snug">
+              <div className="font-extrabold">
+                {permission === 'denied'
+                  ? lang === 'vi'
+                    ? 'Quyền thông báo đang bị chặn — thoát app sẽ không hiện thông báo!'
+                    : 'Notifications blocked — out-of-app alerts cannot appear!'
+                  : lang === 'vi'
+                    ? 'Cần bật quyền thông báo để kêu kể cả khi bạn đang ở app khác'
+                    : 'Enable notifications so break alerts fire while in other apps'}
+              </div>
+              <p className="mt-0.5 opacity-85" style={{ color: 'var(--ink)' }}>
+                {permission === 'denied'
+                  ? native
+                    ? lang === 'vi'
+                      ? 'Vào Cài đặt iPhone → ToDoList → Thông báo → bật Cho phép & Kiểu biểu ngữ: Liên tục.'
+                      : 'Open iPhone Settings → ToDoList → Notifications → Allow & set Banner Style: Persistent.'
+                    : lang === 'vi'
+                      ? 'Bấm biểu tượng ổ khóa trên thanh địa chỉ trình duyệt → Thông báo → Cho phép rồi tải lại.'
+                      : 'Click the lock icon in your browser address bar → Notifications → Allow.'
+                  : iosSafariTab
+                    ? lang === 'vi'
+                      ? 'Mẹo iPhone: Safari web tự dừng khi thoát app. Hãy cài file .IPA hoặc Thêm vào MH chính để chạy ngầm chuẩn.'
+                      : 'iPhone tip: Safari tabs pause in background. Use the .IPA app or Add to Home Screen.'
+                    : lang === 'vi'
+                      ? 'Bật 1 lần là tự chạy ngầm bằng Web Worker / iOS Notification Center.'
+                      : 'Enable once for background Web Worker / iOS Notification Center delivery.'}
+              </p>
+            </div>
+          </div>
+          {permission !== 'denied' && (
+            <button
+              type="button"
+              onClick={() => {
+                unlockAlarmAudio();
+                onRequestPermission();
+              }}
+              className="btn btn-primary !min-h-[32px] !px-3 !text-[11px] !rounded-full shrink-0"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              {lang === 'vi' ? 'Bật thông báo ngay' : 'Allow alerts'}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div
+          className="rounded-2xl px-3 py-2.5 border flex items-center justify-between gap-2 flex-wrap"
+          style={{
+            background: 'rgba(16, 185, 129, 0.08)',
+            borderColor: 'rgba(74, 222, 128, 0.28)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--emerald)' }} />
+            <span className="text-[11px] font-bold" style={{ color: 'var(--ink)' }}>
+              {native
+                ? isRunning
+                  ? lang === 'vi'
+                    ? `Chạy ngầm iOS: đã hẹn ${Math.max(1, scheduledIntervalCount)} thông báo (kể cả khi thoát app / ở app khác)`
+                    : `iOS background armed: ${Math.max(1, scheduledIntervalCount)} alerts scheduled even outside app`
+                  : lang === 'vi'
+                    ? 'Quyền thông báo iOS đã sẵn sàng — bấm Bắt đầu để hẹn lịch chạy ngầm'
+                    : 'iOS notifications ready — start cycle to arm out-of-app alerts'
+                : lang === 'vi'
+                  ? 'Chạy ngầm Web Worker + Thông báo hệ thống sẵn sàng (báo kể cả khi ở app khác)'
+                  : 'Background Web Worker + persistent OS notifications armed across apps'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Quiet hours warning if active right now */}
+      {blockedByQuietHours && (
+        <div
+          className="rounded-2xl px-3 py-2.5 border flex items-center justify-between gap-2 flex-wrap"
+          style={{
+            background: 'var(--amber-bg)',
+            borderColor: 'rgba(251, 191, 36, 0.35)',
+          }}
+        >
+          <span className="text-[11px] font-bold" style={{ color: 'var(--ink)' }}>
+            {lang === 'vi'
+              ? `Đang nằm ngoài khung giờ hoạt động (${String(config.activeStartHour).padStart(2, '0')}:00–${String(config.activeEndHour).padStart(2, '0')}:00) nên lần báo tới sẽ bị tắt tiếng!`
+              : `Next alert falls outside active hours (${String(config.activeStartHour).padStart(2, '0')}:00–${String(config.activeEndHour).padStart(2, '0')}:00) and will be muted!`}
+          </span>
+          <button
+            type="button"
+            onClick={() => onUpdateConfig({ activeHoursOnly: false })}
+            className="btn btn-secondary !min-h-[28px] !px-2.5 !text-[11px] !rounded-full shrink-0"
+          >
+            {lang === 'vi' ? 'Bật báo 24/7 ngay' : 'Allow 24/7'}
+          </button>
+        </div>
+      )}
 
       {/* X Minutes Work / Sit Setting */}
       <div className="space-y-2">
@@ -533,33 +680,66 @@ export const IntervalAlarmPanel: React.FC<IntervalAlarmPanelProps> = ({
         </div>
       </div>
 
-      {/* Footer Actions: Preview Break Overlay + Reset Count */}
-      <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+      {/* Footer Actions: Test 10s Out-of-App Alert + Preview Overlay + Reset Count */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
         <button
           type="button"
-          onClick={onPreviewBreakRing}
-          className="btn btn-secondary !text-xs !rounded-xl flex-1"
+          onClick={async () => {
+            hapticLight();
+            unlockAlarmAudio();
+            setTestCountdown(10);
+            await onTestBackgroundAlert();
+          }}
+          className="btn btn-secondary !text-xs !rounded-xl"
+          style={{
+            borderColor: testCountdown > 0 ? 'var(--emerald)' : undefined,
+            color: testCountdown > 0 ? 'var(--emerald)' : undefined,
+          }}
         >
-          <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--emerald)' }} />
-          {lang === 'vi' ? 'Xem thử màn hình báo đứng dậy' : 'Preview break alarm'}
+          <Send className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+          {testCountdown > 0
+            ? lang === 'vi'
+              ? `Thoát app để test (${testCountdown}s)...`
+              : `Switch apps to test (${testCountdown}s)...`
+            : lang === 'vi'
+              ? 'Test báo ngoài app (10s)'
+              : 'Test out-of-app alert (10s)'}
         </button>
 
-        {config.cyclesCompleted > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            unlockAlarmAudio();
+            onPreviewBreakRing();
+          }}
+          className="btn btn-secondary !text-xs !rounded-xl"
+        >
+          <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--emerald)' }} />
+          {lang === 'vi' ? 'Xem thử màn hình báo thức' : 'Preview alarm screen'}
+        </button>
+      </div>
+
+      {config.cyclesCompleted > 0 && (
+        <div className="flex justify-end">
           <button
             type="button"
             onClick={() => onUpdateConfig({ cyclesCompleted: 0 })}
             className="btn btn-quiet !text-xs !rounded-xl"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            {lang === 'vi' ? 'Reset vòng' : 'Reset'}
+            {lang === 'vi' ? 'Reset số vòng' : 'Reset cycles'}
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       <p className="text-[11px] leading-relaxed" style={{ color: 'var(--quiet)' }}>
-        {lang === 'vi'
-          ? 'Trên iPhone (.IPA): khi bật chu kỳ, app tự hẹn sẵn tới 8 vòng Ngồi → Nghỉ tiếp theo bằng chính nhạc chuông bạn đã chọn (Spotify / mặc định), reo ngay cả khi khóa màn hình.'
-          : 'On iPhone (.IPA): automatically pre-schedules the next 8 Sit → Break cycles in iOS Notification Center using your chosen alarm ringtone, even when locked.'}
+        {native
+          ? lang === 'vi'
+            ? 'Trên iPhone (.IPA): tự hẹn sẵn tới 24 thông báo Ngồi ↔ Nghỉ (kèm nhắc bồi +35s) trực tiếp trong iOS Notification Center, reo đúng nhạc chuông Spotify/mặc định kể cả khi bạn đang ở app khác hoặc khóa màn hình.'
+            : 'On iPhone (.IPA): pre-schedules up to 24 Sit ↔ Break alerts (+35s follow-up) in iOS Notification Center using your chosen ringtone even in other apps or locked.'
+          : lang === 'vi'
+            ? 'Trên Web/PC: dùng Web Worker chạy ngầm + Service Worker thông báo ghim lên màn hình + tự chuyển nhịp Ngồi ↔ Nghỉ ngay cả khi bạn đang làm việc ở app khác (hãy giữ tab mở ở nền và cấp quyền thông báo).'
+            : 'On Web/Desktop: uses a background Web Worker + persistent Service Worker OS notifications + auto-looping Sit ↔ Break transitions even while working in other apps.'}
       </p>
     </div>
   );

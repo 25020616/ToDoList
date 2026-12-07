@@ -12,12 +12,34 @@ import type {
 import { formatDuration, formatTimeDisplay, parseDateKey, timeToMinutes } from './dateUtils';
 import { isWithinActiveHours } from './intervalAlarm';
 import { loadCustomRingtoneBlob } from './ringtoneEngine';
+import {
+  playWebAudioChimeLoop,
+  showPersistentWebNotification,
+  unlockAlarmAudio,
+  type WebNotifOptions,
+} from './backgroundTimer';
 
 export const NOTIF_SETTINGS_KEY = 'giahuy_todolist_notif_settings_v1';
 export const ALARM_ACTION_TYPE_ID = 'TASK_ALARM';
 export const INTERVAL_ACTION_TYPE_ID = 'INTERVAL_ALARM';
-const MAX_TASK_IOS_PENDING = 44; // Reserve 16 slots for recurring Interval Break cycles (total <= 60 < iOS 64 cap)
-const MAX_INTERVAL_IOS_PENDING = 16;
+const MAX_TASK_IOS_PENDING = 36; // Reserve up to 24 slots for recurring Interval Break cycles (total <= 60 < iOS 64 cap)
+const MAX_INTERVAL_IOS_PENDING = 24;
+
+export interface NotificationSyncResult {
+  total: number;
+  taskCount: number;
+  intervalCount: number;
+  verifiedPending: number;
+  error?: string;
+}
+
+// Serialize all native LocalNotifications sync operations to eliminate cancel/schedule race conditions
+let nativeSyncChain: Promise<NotificationSyncResult> = Promise.resolve({
+  total: 0,
+  taskCount: 0,
+  intervalCount: 0,
+  verifiedPending: 0,
+});
 
 export const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   enabled: false,
@@ -172,111 +194,41 @@ export function getTaskTriggerDate(task: TaskItem): Date {
   return d;
 }
 
-/**
- * Syncs both upcoming task alarms AND active Sit/Stand Interval Break cycles
- * into native iOS UNUserNotificationCenter (respecting iOS's 64-notification ceiling).
- */
-export async function syncTaskNotifications(
+async function performNativeSync(
   tasks: TaskItem[],
   settings: NotificationSettings,
   lang: Lang,
   intervalCfg?: IntervalAlarmConfig
-): Promise<number> {
-  if (!isNativeApp()) return 0;
+): Promise<NotificationSyncResult> {
+  if (!isNativeApp()) {
+    return { total: 0, taskCount: 0, intervalCount: 0, verifiedPending: 0 };
+  }
 
   try {
-    const pending = await LocalNotifications.getPending();
-    if (pending.notifications.length > 0) {
-      await LocalNotifications.cancel({
-        notifications: pending.notifications.map((n) => ({ id: n.id })),
-      });
+    // Cancel all existing managed notifications cleanly (preserving nothing stale)
+    try {
+      await LocalNotifications.cancelAll();
+    } catch {
+      const pending = await LocalNotifications.getPending();
+      if (pending.notifications.length > 0) {
+        await LocalNotifications.cancel({
+          notifications: pending.notifications.map((n) => ({ id: n.id })),
+        });
+      }
     }
 
     const perm = await checkNotificationPermission();
-    if (perm !== 'granted') return 0;
+    if (perm !== 'granted') {
+      return { total: 0, taskCount: 0, intervalCount: 0, verifiedPending: 0 };
+    }
 
     const nowMs = Date.now();
     const queue: LocalNotificationSchema[] = [];
     const soundFile = getActiveIosSoundName(settings);
+    let taskCount = 0;
+    let intervalCount = 0;
 
-    // A. Schedule daily task alarms when master task notifications enabled
-    if (settings.enabled) {
-      const upcoming = tasks
-        .filter((t) => !t.done && t.alarmEnabled !== false)
-        .map((t) => ({ task: t, at: getTaskTriggerDate(t) }))
-        .filter((x) => x.at.getTime() > nowMs + 4000)
-        .sort((a, b) => a.at.getTime() - b.at.getTime());
-
-      for (const { task, at } of upcoming) {
-        if (queue.length >= MAX_TASK_IOS_PENDING) break;
-
-        const timeLabel = formatTimeDisplay(task.time, lang);
-        const durLabel = formatDuration(task.durationMin, lang);
-
-        // 1. Optional pre-reminder lead notification
-        if (settings.leadMinutes > 0 && queue.length < MAX_TASK_IOS_PENDING) {
-          const preAt = new Date(at.getTime() - settings.leadMinutes * 60 * 1000);
-          if (preAt.getTime() > nowMs + 4000) {
-            queue.push({
-              id: stableId(`${task.id}_pre_${settings.leadMinutes}`),
-              title:
-                lang === 'vi'
-                  ? `Sắp tới sau ${settings.leadMinutes} phút · ${timeLabel}`
-                  : `In ${settings.leadMinutes} min · ${timeLabel}`,
-              body: `${task.title}${task.notes ? ` — ${task.notes}` : ''}`,
-              schedule: { at: preAt, allowWhileIdle: true },
-              sound: settings.soundEnabled ? 'default' : undefined,
-              interruptionLevel: 'active',
-              extra: { taskId: task.id, kind: 'lead' },
-            });
-          }
-        }
-
-        // 2. Main Alarm Notification at exact scheduled time
-        if (queue.length < MAX_TASK_IOS_PENDING) {
-          queue.push({
-            id: stableId(`${task.id}_main`),
-            title: `⏰ ${timeLabel} · ${task.title}`,
-            body:
-              task.notes ||
-              (lang === 'vi'
-                ? `Đến giờ thực hiện lịch trình (${durLabel}). Nhấn giữ để Hoàn thành hoặc Báo lại +5p.`
-                : `Time to start (${durLabel}). Press & hold to Complete or Snooze +5m.`),
-            schedule: { at, allowWhileIdle: true },
-            sound: soundFile,
-            interruptionLevel: 'active',
-            actionTypeId: ALARM_ACTION_TYPE_ID,
-            extra: { taskId: task.id, kind: 'alarm' },
-          });
-        }
-
-        // 3. Alarm Repeat Burst (T+1m & T+2m)
-        if (settings.alarmMode === 'burst') {
-          for (const offsetMin of [1, 2]) {
-            if (queue.length >= MAX_TASK_IOS_PENDING) break;
-            const burstAt = new Date(at.getTime() + offsetMin * 60 * 1000);
-            queue.push({
-              id: stableId(`${task.id}_burst_${offsetMin}`),
-              title:
-                lang === 'vi'
-                  ? `🔔 Nhắc báo thức (${timeLabel}): ${task.title}`
-                  : `🔔 Alarm reminder (${timeLabel}): ${task.title}`,
-              body:
-                lang === 'vi'
-                  ? 'Chạm để mở lịch trình hoặc nhấn giữ để đánh dấu Hoàn thành.'
-                  : 'Tap to open schedule or press & hold to mark Complete.',
-              schedule: { at: burstAt, allowWhileIdle: true },
-              sound: soundFile,
-              interruptionLevel: 'active',
-              actionTypeId: ALARM_ACTION_TYPE_ID,
-              extra: { taskId: task.id, kind: 'burst' },
-            });
-          }
-        }
-      }
-    }
-
-    // B. Schedule Sit/Stand Interval Break Alarm cycles (up to 16 future transitions)
+    // A. Schedule Sit/Stand Interval Break Alarm cycles FIRST (highest reliability, up to 24 future transitions)
     if (
       intervalCfg &&
       intervalCfg.enabled &&
@@ -287,24 +239,23 @@ export async function syncTaskNotifications(
       const breakMs = Math.max(1, intervalCfg.breakMinutes) * 60 * 1000;
       let cursorMs = intervalCfg.phaseEndsAt;
       let finishedPhase: 'work' | 'break' = intervalCfg.phase;
-      let scheduledInterval = 0;
 
       // Advance cursor past now if app was closed for a while during autoLoop
-      if (intervalCfg.autoLoop && cursorMs <= nowMs + 3000) {
+      if (intervalCfg.autoLoop && cursorMs <= nowMs + 2000) {
         let guard = 0;
-        while (cursorMs <= nowMs + 3000 && guard < 200) {
+        while (cursorMs <= nowMs + 2000 && guard < 240) {
           finishedPhase = finishedPhase === 'work' ? 'break' : 'work';
           cursorMs += finishedPhase === 'work' ? workMs : breakMs;
           guard += 1;
         }
       }
 
-      const maxSteps = intervalCfg.autoLoop ? MAX_INTERVAL_IOS_PENDING : 1;
+      const maxSteps = intervalCfg.autoLoop ? 24 : 1;
       for (let step = 0; step < maxSteps; step++) {
-        if (scheduledInterval >= MAX_INTERVAL_IOS_PENDING) break;
+        if (intervalCount >= MAX_INTERVAL_IOS_PENDING) break;
         const triggerDate = new Date(cursorMs);
         if (
-          cursorMs > nowMs + 3000 &&
+          cursorMs > nowMs + 2000 &&
           isWithinActiveHours(
             triggerDate,
             intervalCfg.activeHoursOnly,
@@ -314,7 +265,7 @@ export async function syncTaskNotifications(
         ) {
           const isWorkFinished = finishedPhase === 'work';
           queue.push({
-            id: stableId(`interval_${step}_${Math.floor(cursorMs / 1000)}`),
+            id: stableId(`interval_${step}_main_${Math.floor(cursorMs / 1000)}`),
             title: isWorkFinished
               ? lang === 'vi'
                 ? `🧘 Đã ngồi ${intervalCfg.workMinutes} phút! Đứng dậy nghỉ ${intervalCfg.breakMinutes}p`
@@ -330,10 +281,39 @@ export async function syncTaskNotifications(
             schedule: { at: triggerDate, allowWhileIdle: true },
             sound: soundFile,
             interruptionLevel: 'active',
+            relevanceScore: 1.0,
             actionTypeId: INTERVAL_ACTION_TYPE_ID,
             extra: { kind: 'interval', finishedPhase },
           });
-          scheduledInterval += 1;
+          intervalCount += 1;
+
+          // Burst follow-up nudge (+35s) for stand-up reminders when user is in another app
+          if (
+            isWorkFinished &&
+            settings.alarmMode === 'burst' &&
+            intervalCfg.breakMinutes >= 2 &&
+            intervalCount < MAX_INTERVAL_IOS_PENDING
+          ) {
+            const followUpAt = new Date(cursorMs + 35_000);
+            queue.push({
+              id: stableId(`interval_${step}_burst_${Math.floor(cursorMs / 1000)}`),
+              title:
+                lang === 'vi'
+                  ? `🔔 Nhắc đứng dậy (${intervalCfg.breakMinutes}p nghỉ)`
+                  : `🔔 Stand-up reminder (${intervalCfg.breakMinutes}m break)`,
+              body:
+                lang === 'vi'
+                  ? `${intervalCfg.label} — chạm để mở hoặc nhấn giữ để thêm +5p.`
+                  : `${intervalCfg.label} — tap to open or press & hold for +5m.`,
+              schedule: { at: followUpAt, allowWhileIdle: true },
+              sound: soundFile,
+              interruptionLevel: 'active',
+              relevanceScore: 1.0,
+              actionTypeId: INTERVAL_ACTION_TYPE_ID,
+              extra: { kind: 'interval', finishedPhase },
+            });
+            intervalCount += 1;
+          }
         }
 
         if (!intervalCfg.autoLoop) break;
@@ -342,13 +322,137 @@ export async function syncTaskNotifications(
       }
     }
 
+    // B. Schedule daily task alarms when master task notifications enabled
+    if (settings.enabled) {
+      const upcoming = tasks
+        .filter((t) => !t.done && t.alarmEnabled !== false)
+        .map((t) => ({ task: t, at: getTaskTriggerDate(t) }))
+        .filter((x) => x.at.getTime() > nowMs + 4000)
+        .sort((a, b) => a.at.getTime() - b.at.getTime());
+
+      for (const { task, at } of upcoming) {
+        if (taskCount >= MAX_TASK_IOS_PENDING) break;
+
+        const timeLabel = formatTimeDisplay(task.time, lang);
+        const durLabel = formatDuration(task.durationMin, lang);
+
+        // 1. Optional pre-reminder lead notification
+        if (settings.leadMinutes > 0 && taskCount < MAX_TASK_IOS_PENDING) {
+          const preAt = new Date(at.getTime() - settings.leadMinutes * 60 * 1000);
+          if (preAt.getTime() > nowMs + 4000) {
+            queue.push({
+              id: stableId(`${task.id}_pre_${settings.leadMinutes}`),
+              title:
+                lang === 'vi'
+                  ? `Sắp tới sau ${settings.leadMinutes} phút · ${timeLabel}`
+                  : `In ${settings.leadMinutes} min · ${timeLabel}`,
+              body: `${task.title}${task.notes ? ` — ${task.notes}` : ''}`,
+              schedule: { at: preAt, allowWhileIdle: true },
+              sound: settings.soundEnabled ? 'default' : undefined,
+              interruptionLevel: 'active',
+              extra: { taskId: task.id, kind: 'lead' },
+            });
+            taskCount += 1;
+          }
+        }
+
+        // 2. Main Alarm Notification at exact scheduled time
+        if (taskCount < MAX_TASK_IOS_PENDING) {
+          queue.push({
+            id: stableId(`${task.id}_main`),
+            title: `⏰ ${timeLabel} · ${task.title}`,
+            body:
+              task.notes ||
+              (lang === 'vi'
+                ? `Đến giờ thực hiện lịch trình (${durLabel}). Nhấn giữ để Hoàn thành hoặc Báo lại +5p.`
+                : `Time to start (${durLabel}). Press & hold to Complete or Snooze +5m.`),
+            schedule: { at, allowWhileIdle: true },
+            sound: soundFile,
+            interruptionLevel: 'active',
+            relevanceScore: 1.0,
+            actionTypeId: ALARM_ACTION_TYPE_ID,
+            extra: { taskId: task.id, kind: 'alarm' },
+          });
+          taskCount += 1;
+        }
+
+        // 3. Alarm Repeat Burst (T+1m & T+2m)
+        if (settings.alarmMode === 'burst') {
+          for (const offsetMin of [1, 2]) {
+            if (taskCount >= MAX_TASK_IOS_PENDING) break;
+            const burstAt = new Date(at.getTime() + offsetMin * 60 * 1000);
+            queue.push({
+              id: stableId(`${task.id}_burst_${offsetMin}`),
+              title:
+                lang === 'vi'
+                  ? `🔔 Nhắc báo thức (${timeLabel}): ${task.title}`
+                  : `🔔 Alarm reminder (${timeLabel}): ${task.title}`,
+              body:
+                lang === 'vi'
+                  ? 'Chạm để mở lịch trình hoặc nhấn giữ để đánh dấu Hoàn thành.'
+                  : 'Tap to open schedule or press & hold to mark Complete.',
+              schedule: { at: burstAt, allowWhileIdle: true },
+              sound: soundFile,
+              interruptionLevel: 'active',
+              relevanceScore: 1.0,
+              actionTypeId: ALARM_ACTION_TYPE_ID,
+              extra: { taskId: task.id, kind: 'burst' },
+            });
+            taskCount += 1;
+          }
+        }
+      }
+    }
+
     if (queue.length > 0) {
       await LocalNotifications.schedule({ notifications: queue });
     }
-    return queue.length;
-  } catch {
-    return 0;
+
+    // Verify how many iOS actually registered (tiny settle delay for async UNUserNotificationCenter.add)
+    let verifiedPending = queue.length;
+    try {
+      await new Promise((r) => window.setTimeout(r, 120));
+      const check = await LocalNotifications.getPending();
+      verifiedPending = check.notifications.length;
+    } catch {
+      // Keep queue.length estimate
+    }
+
+    return {
+      total: queue.length,
+      taskCount,
+      intervalCount,
+      verifiedPending,
+    };
+  } catch (err) {
+    return {
+      total: 0,
+      taskCount: 0,
+      intervalCount: 0,
+      verifiedPending: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
+}
+
+/**
+ * Serialized wrapper around native iOS UNUserNotificationCenter sync.
+ * Guarantees two rapid updates never cancel each other's notifications.
+ */
+export function syncTaskNotifications(
+  tasks: TaskItem[],
+  settings: NotificationSettings,
+  lang: Lang,
+  intervalCfg?: IntervalAlarmConfig
+): Promise<NotificationSyncResult> {
+  if (!isNativeApp()) {
+    return Promise.resolve({ total: 0, taskCount: 0, intervalCount: 0, verifiedPending: 0 });
+  }
+  const run = nativeSyncChain
+    .catch(() => ({ total: 0, taskCount: 0, intervalCount: 0, verifiedPending: 0 }))
+    .then(() => performNativeSync(tasks, settings, lang, intervalCfg));
+  nativeSyncChain = run;
+  return run;
 }
 
 export async function scheduleSnoozeAlarm(
@@ -372,6 +476,7 @@ export async function scheduleSnoozeAlarm(
             schedule: { at: snoozeAt, allowWhileIdle: true },
             sound: getActiveIosSoundName(settings),
             interruptionLevel: 'active',
+            relevanceScore: 1.0,
             actionTypeId: ALARM_ACTION_TYPE_ID,
             extra: { taskId: task.id, kind: 'snooze' },
           },
@@ -387,12 +492,88 @@ export async function scheduleSnoozeAlarm(
   window.setTimeout(() => {
     fireWebNotification(
       `⏰ ${lang === 'vi' ? 'Báo lại' : 'Snoozed'}: ${task.title}`,
-      lang === 'vi' ? `Đã hết ${minutes} phút báo lại!` : `Snooze finished!`
+      lang === 'vi' ? `Đã hết ${minutes} phút báo lại!` : `Snooze finished!`,
+      { tag: `snooze-${task.id}`, requireInteraction: true }
     );
   }, minutes * 60 * 1000);
 }
 
+/**
+ * Schedules a real Break Alarm test notification `delaySec` seconds from now (default 10s),
+ * allowing the user to immediately switch to another app or lock their screen to verify
+ * out-of-app notifications & ringtones end-to-end.
+ */
+export async function scheduleBackgroundBreakTest(
+  intervalCfg: IntervalAlarmConfig,
+  settings: NotificationSettings,
+  lang: Lang,
+  delaySec = 10
+): Promise<void> {
+  unlockAlarmAudio();
+  const title =
+    lang === 'vi'
+      ? `🧘 Thử báo đứng dậy (${intervalCfg.workMinutes}p → ${intervalCfg.breakMinutes}p)`
+      : `🧘 Break Alarm Test (${intervalCfg.workMinutes}m → ${intervalCfg.breakMinutes}m)`;
+  const body =
+    lang === 'vi'
+      ? `${intervalCfg.label} · Thông báo chạy ngầm ngoài app đã hoạt động chuẩn!`
+      : `${intervalCfg.label} · Background out-of-app alerts are working!`;
+
+  if (isNativeApp()) {
+    const at = new Date(Date.now() + delaySec * 1000);
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: stableId(`interval_test_${Date.now()}`),
+          title,
+          body,
+          schedule: { at, allowWhileIdle: true },
+          sound: getActiveIosSoundName(settings),
+          interruptionLevel: 'active',
+          relevanceScore: 1.0,
+          actionTypeId: INTERVAL_ACTION_TYPE_ID,
+          extra: { kind: 'interval', finishedPhase: 'work' },
+        },
+      ],
+    });
+    return;
+  }
+
+  // Web: use Worker-safe timer so even if user switches to another app immediately, 10s test fires accurately
+  const fireTest = () => {
+    fireWebNotification(title, body, {
+      tag: 'todolist-interval-test',
+      requireInteraction: true,
+      data: { kind: 'interval', finishedPhase: 'work' },
+      actions: [
+        { action: 'interval_next', title: lang === 'vi' ? '🧘 Nghỉ ngay' : '🧘 Start break' },
+        { action: 'interval_delay_5m', title: lang === 'vi' ? '⏰ +5 phút' : '⏰ +5 min' },
+      ],
+    });
+    if (settings.soundEnabled) {
+      startInAppAlarmSound(settings, { autoStopMs: 9000 });
+    }
+  };
+
+  try {
+    const blob = new Blob(
+      [`setTimeout(() => { self.postMessage('fire'); self.close(); }, ${delaySec * 1000});`],
+      { type: 'application/javascript' }
+    );
+    const url = URL.createObjectURL(blob);
+    const w = new Worker(url);
+    w.onmessage = () => {
+      URL.revokeObjectURL(url);
+      w.terminate();
+      fireTest();
+    };
+  } catch {
+    window.setTimeout(fireTest, delaySec * 1000);
+  }
+}
+
 export async function sendTestAlarmNotification(settings: NotificationSettings, lang: Lang) {
+  unlockAlarmAudio();
   if (isNativeApp()) {
     const at = new Date(Date.now() + 3500);
     const ringLabel =
@@ -414,6 +595,7 @@ export async function sendTestAlarmNotification(settings: NotificationSettings, 
           schedule: { at, allowWhileIdle: true },
           sound: getActiveIosSoundName(settings),
           interruptionLevel: 'active',
+          relevanceScore: 1.0,
           actionTypeId: ALARM_ACTION_TYPE_ID,
           extra: { kind: 'test' },
         },
@@ -422,36 +604,76 @@ export async function sendTestAlarmNotification(settings: NotificationSettings, 
     return;
   }
 
-  // Web preview test notification
-  fireWebNotification(
+  // Web persistent OS notification test
+  await fireWebNotification(
     lang === 'vi' ? '⏰ Thử báo thức ToDoList thành công!' : '⏰ ToDoList Alarm Test Ready!',
     lang === 'vi'
-      ? 'Thông báo trình duyệt đang hoạt động. Khi cài file .IPA trên iPhone sẽ reo đúng đoạn nhạc chuông bạn đã cắt cả khi khóa màn hình!'
-      : 'Browser alerts active. Install the iPhone .IPA for lock-screen native custom ringtones!'
+      ? 'Thông báo hệ thống đã hoạt động kể cả khi bạn đang ở app khác!'
+      : 'System notifications are active even when you are in another app!',
+    { tag: 'todolist-alarm-test', requireInteraction: true }
   );
+  if (settings.soundEnabled) {
+    startInAppAlarmSound(settings, { autoStopMs: 6500 });
+  }
 }
 
-export function fireWebNotification(title: string, body: string) {
-  try {
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      new Notification(title, {
-        body,
-        icon: '/apple-touch-icon.png',
-      });
-    }
-  } catch {
-    // Ignore
-  }
+export function fireWebNotification(
+  title: string,
+  body: string,
+  opts: WebNotifOptions = {}
+): Promise<boolean> {
+  return showPersistentWebNotification(title, body, opts);
 }
 
 /**
  * Plays either the user's trimmed Spotify/local custom WAV clip (from IndexedDB)
- * or the bundled 12-second harmonic alarm_chime.wav in-app (returns stop handle).
+ * or the bundled 12-second harmonic alarm_chime.wav in-app.
+ * Automatically falls back to Web Audio API harmonic chime if HTMLAudioElement.play()
+ * is blocked in a background tab. Returns a stop handle.
  */
-export function startInAppAlarmSound(settings?: NotificationSettings): () => void {
+export function startInAppAlarmSound(
+  settings?: NotificationSettings,
+  options?: { autoStopMs?: number }
+): () => void {
   let stopped = false;
   let audioEl: HTMLAudioElement | null = null;
   let objectUrl: string | null = null;
+  let stopFallbackChime: (() => void) | null = null;
+  let autoStopTimer: number | undefined;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (autoStopTimer !== undefined) {
+      window.clearTimeout(autoStopTimer);
+      autoStopTimer = undefined;
+    }
+    if (stopFallbackChime) {
+      stopFallbackChime();
+      stopFallbackChime = null;
+    }
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.currentTime = 0;
+      audioEl = null;
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+  };
+
+  if (options?.autoStopMs && options.autoStopMs > 0) {
+    autoStopTimer = window.setTimeout(stop, options.autoStopMs);
+  }
+
+  const triggerFallback = () => {
+    if (stopped || stopFallbackChime) return;
+    const maxLoops = options?.autoStopMs
+      ? Math.max(1, Math.ceil(options.autoStopMs / 2200))
+      : undefined;
+    stopFallbackChime = playWebAudioChimeLoop(maxLoops);
+  };
 
   const launch = async () => {
     let src = '/alarm_chime.wav';
@@ -468,27 +690,18 @@ export function startInAppAlarmSound(settings?: NotificationSettings): () => voi
       audioEl = new Audio(src);
       audioEl.loop = true;
       audioEl.volume = 0.92;
-      audioEl.play().catch(() => {
-        // Autoplay blocked before user gesture; ignore gracefully
-      });
+      audioEl.onerror = () => triggerFallback();
+      const playPromise = audioEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          triggerFallback();
+        });
+      }
     } catch {
-      // Ignore
+      triggerFallback();
     }
   };
 
   launch();
-
-  return () => {
-    if (stopped) return;
-    stopped = true;
-    if (audioEl) {
-      audioEl.pause();
-      audioEl.currentTime = 0;
-      audioEl = null;
-    }
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
-    }
-  };
+  return stop;
 }
